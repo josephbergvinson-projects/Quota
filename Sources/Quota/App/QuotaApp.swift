@@ -29,7 +29,7 @@ struct QuotaApp: App {
                     Task { await model.refreshAll() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(model.isRefreshing)
+                .disabled(model.isRefreshing || !model.hasRefreshableAccounts)
 
                 Button("Show Reset Planner") {
                     model.selection = .resetPlanner

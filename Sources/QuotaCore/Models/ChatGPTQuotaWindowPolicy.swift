@@ -36,7 +36,7 @@ enum ChatGPTQuotaWindowPolicy {
                 || durationMinutes == Int64(codexWeeklyDurationMinutes)
         case .chatGPTPro, .chatGPTSubscription:
             return durationMinutes == Int64(codexWeeklyDurationMinutes)
-        case .openAIAPI, .claudePro, .claudeMax, .claudeSubscription, .anthropicAPI:
+        case .openAIAPI, .claudePro, .claudeMax, .claudeSubscription, .anthropicAPI, .antigravity, .geminiApps, .googleAIUltraAgents:
             return false
         }
     }

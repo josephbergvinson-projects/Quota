@@ -14,7 +14,8 @@ public struct UsageProviderRegistry: Sendable {
     ) {
         var providers: [any UsageProvider] = [
             OpenAIUsageProvider(httpClient: httpClient),
-            AnthropicUsageProvider(httpClient: httpClient)
+            AnthropicUsageProvider(httpClient: httpClient),
+            AntigravityUsageProvider()
         ]
         if let chatGPTAccountsDirectoryURL {
             providers.append(

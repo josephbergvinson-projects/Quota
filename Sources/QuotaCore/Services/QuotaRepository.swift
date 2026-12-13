@@ -1,16 +1,24 @@
+import CryptoKit
 import Foundation
 
 public enum QuotaRepositoryError: LocalizedError, Equatable {
+    case antigravityAccountMismatch
+    case antigravityAlreadyConnected
     case accountAlreadyExists
     case accountKindChangeNotAllowed
     case accountNotFound
     case credentialSaveFailedAccountRetained
     case credentialRequired
     case invalidResolvedAccountKind
+    case invalidReading
     case snapshotSourceMismatch
 
     public var errorDescription: String? {
         switch self {
+        case .antigravityAccountMismatch:
+            "The Antigravity CLI sign-in has changed or could not be verified. Switch back to the original Google account and refresh."
+        case .antigravityAlreadyConnected:
+            "This Google account is already connected to Antigravity in Quota."
         case .accountAlreadyExists:
             "An account with this identifier already exists."
         case .accountKindChangeNotAllowed:
@@ -21,6 +29,8 @@ public enum QuotaRepositoryError: LocalizedError, Equatable {
             "The account was saved, but its admin API key was not. Add the key by editing the account, or remove it and try again."
         case .credentialRequired:
             "This account needs an admin API key."
+        case .invalidReading:
+            "The provider returned an invalid usage reading. Quota kept the previous reading."
         case .invalidResolvedAccountKind:
             "The provider returned an account plan that does not match this connection."
         case .snapshotSourceMismatch:
@@ -96,6 +106,16 @@ public actor QuotaRepository {
         return state
     }
 
+    public func addAntigravity(account: ConnectedAccount, reading: ProviderFetchResult) async throws -> PersistentState {
+        guard account.kind == .antigravity, reading.snapshot.source == .antigravity,
+              let key = reading.providerIdentityKey, !key.isEmpty else {
+            throw QuotaRepositoryError.antigravityAccountMismatch
+        }
+        var bound = account
+        bound.antigravityIdentityDigest = Data(SHA256.hash(data: Data(key.utf8)))
+        return try await add(account: bound, credential: nil, initialSnapshot: reading.snapshot)
+    }
+
     public func add(
         account: ConnectedAccount,
         credential: ProviderCredential?,
@@ -108,6 +128,14 @@ public actor QuotaRepository {
         var state = previousState
         guard !state.accounts.contains(where: { $0.id == account.id }) else {
             throw QuotaRepositoryError.accountAlreadyExists
+        }
+        if account.kind == .antigravity {
+            guard let digest = account.antigravityIdentityDigest else {
+                throw QuotaRepositoryError.antigravityAccountMismatch
+            }
+            guard !state.accounts.contains(where: { $0.antigravityIdentityDigest == digest }) else {
+                throw QuotaRepositoryError.antigravityAlreadyConnected
+            }
         }
         if account.kind.requiresCredential, credential == nil {
             throw QuotaRepositoryError.credentialRequired
@@ -184,6 +212,7 @@ public actor QuotaRepository {
             try credentialStore.save(replacementCredential, for: account.id)
         }
         state.accounts[accountIndex] = try account.validated()
+        state.accounts[accountIndex].antigravityIdentityDigest = existingAccount.antigravityIdentityDigest
 
         do {
             try await dataStore.save(state)
@@ -208,63 +237,94 @@ public actor QuotaRepository {
         guard !accountIDsPendingRemoval.contains(snapshot.accountID) else {
             throw QuotaRepositoryError.accountNotFound
         }
+        let result = ProviderFetchResult(snapshot: snapshot, resolvedAccountKind: resolvedAccountKind)
+        let batch = try await recordRefreshes([snapshot.accountID: result])
+        if let failure = batch.failures[snapshot.accountID] { throw failure }
+        return batch.state
+    }
+
+    /// One atomic write for a group of provider replies. An invalid or removed account must
+    /// not discard good readings from other accounts that happened to finish at the same time.
+    public func recordRefreshes(
+        _ results: [UUID: ProviderFetchResult]
+    ) async throws -> (state: PersistentState, failures: [UUID: QuotaRepositoryError]) {
         try await acquireStateTransaction()
         defer { releaseStateTransaction() }
 
         var state = try await loadState()
-        guard
-            !accountIDsPendingRemoval.contains(snapshot.accountID),
-            let accountIndex = state.accounts.firstIndex(where: { $0.id == snapshot.accountID })
-        else {
-            throw QuotaRepositoryError.accountNotFound
-        }
-        guard snapshot.source.isCompatible(with: state.accounts[accountIndex].kind) else {
-            throw QuotaRepositoryError.snapshotSourceMismatch
-        }
-        let removalGeneration = accountRemovalGenerations[snapshot.accountID, default: 0]
-        if
-            snapshot.source != .manual,
-            let latest = state.snapshots
-                .filter({ $0.accountID == snapshot.accountID })
-                .max(by: { $0.capturedAt < $1.capturedAt }),
-            snapshot.capturedAt <= latest.capturedAt
-        {
-            return state
-        }
-
-        if let resolvedAccountKind, resolvedAccountKind != state.accounts[accountIndex].kind {
-            let existingAccount = state.accounts[accountIndex]
-            guard
-                existingAccount.kind.isManagedSubscription,
-                resolvedAccountKind.isManagedSubscription,
-                existingAccount.kind.dataSource == resolvedAccountKind.dataSource
-            else {
-                throw QuotaRepositoryError.invalidResolvedAccountKind
+        let generations = accountRemovalGenerations
+        var failures: [UUID: QuotaRepositoryError] = [:]
+        let latestIndices = state.latestSnapshotIndicesByAccount
+        var snapshotIDs = Set(state.snapshots.map(\.id))
+        var changed = false
+        for (id, result) in results {
+            guard !accountIDsPendingRemoval.contains(id),
+                  let index = state.accounts.firstIndex(where: { $0.id == id }) else {
+                failures[id] = .accountNotFound
+                continue
             }
-            state.accounts[accountIndex] = try ConnectedAccount(
-                id: existingAccount.id,
-                displayName: existingAccount.displayName,
-                kind: resolvedAccountKind,
-                organizationIdentifier: existingAccount.organizationIdentifier,
-                createdAt: existingAccount.createdAt,
-                subscriptionBilling: existingAccount.subscriptionBilling
-            )
+            let account = state.accounts[index]
+            let snapshot = result.snapshot
+            guard snapshot.accountID == id, snapshot.source.isCompatible(with: account.kind) else {
+                failures[id] = .snapshotSourceMismatch
+                continue
+            }
+            if account.kind == .antigravity {
+                guard let key = result.providerIdentityKey, !key.isEmpty,
+                      account.antigravityIdentityDigest == Data(SHA256.hash(data: Data(key.utf8))) else {
+                    failures[id] = .antigravityAccountMismatch
+                    continue
+                }
+            }
+            let latestIndex = latestIndices[id]
+            if snapshot.source != .manual, let latestIndex,
+               snapshot.capturedAt <= state.snapshots[latestIndex].capturedAt {
+                continue
+            }
+            do {
+                try LocalDataStore.validateMetrics(snapshot)
+            } catch {
+                failures[id] = .invalidReading
+                continue
+            }
+            guard !snapshotIDs.contains(snapshot.id) else {
+                failures[id] = .invalidReading
+                continue
+            }
+            if let kind = result.resolvedAccountKind, kind != account.kind {
+                guard account.kind.isManagedSubscription, kind.isManagedSubscription,
+                      account.kind.dataSource == kind.dataSource else {
+                    failures[id] = .invalidResolvedAccountKind
+                    continue
+                }
+                state.accounts[index] = try ConnectedAccount(
+                    id: id,
+                    displayName: account.displayName,
+                    kind: kind,
+                    organizationIdentifier: account.organizationIdentifier,
+                    createdAt: account.createdAt,
+                    subscriptionBilling: account.subscriptionBilling
+                )
+            }
+            if let latestIndex, snapshot.source != .manual,
+               shouldReplace(state.snapshots[latestIndex], with: snapshot) {
+                state.snapshots[latestIndex] = snapshot
+            } else {
+                state.snapshots.append(snapshot)
+            }
+            snapshotIDs.insert(snapshot.id)
+            changed = true
         }
 
-        if let replacementIndex = snapshotIndexToReplace(with: snapshot, in: state.snapshots) {
-            state.snapshots[replacementIndex] = snapshot
-        } else {
-            state.snapshots.append(snapshot)
+        if changed {
+            try await dataStore.save(state)
+            loadedState = state
+            for id in results.keys where accountIDsPendingRemoval.contains(id)
+                || accountRemovalGenerations[id] != generations[id] {
+                failures[id] = .accountNotFound
+            }
         }
-        try await dataStore.save(state)
-        loadedState = state
-        guard
-            !accountIDsPendingRemoval.contains(snapshot.accountID),
-            accountRemovalGenerations[snapshot.accountID, default: 0] == removalGeneration
-        else {
-            throw QuotaRepositoryError.accountNotFound
-        }
-        return state
+        return (state, failures)
     }
 
     public func remove(accountID: UUID) async throws -> AccountRemovalResult {
@@ -369,31 +429,16 @@ public actor QuotaRepository {
         stateTransactionWaiters.count
     }
 
-    private func snapshotIndexToReplace(
-        with newSnapshot: UsageSnapshot,
-        in snapshots: [UsageSnapshot]
-    ) -> Int? {
-        guard
-            newSnapshot.source != .manual,
-            let latestIndex = snapshots.indices
-                .filter({ snapshots[$0].accountID == newSnapshot.accountID })
-                .max(by: { snapshots[$0].capturedAt < snapshots[$1].capturedAt })
-        else {
-            return nil
-        }
-
-        let latest = snapshots[latestIndex]
+    private func shouldReplace(_ latest: UsageSnapshot, with newSnapshot: UsageSnapshot) -> Bool {
         let oldResetSignature = resetSignature(for: latest)
         let newResetSignature = resetSignature(for: newSnapshot)
         if !oldResetSignature.isEmpty || !newResetSignature.isEmpty {
-            return oldResetSignature == newResetSignature ? latestIndex : nil
+            return oldResetSignature == newResetSignature
         }
 
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         return calendar.isDate(latest.capturedAt, inSameDayAs: newSnapshot.capturedAt)
-            ? latestIndex
-            : nil
     }
 
     private func resetSignature(for snapshot: UsageSnapshot) -> [String] {

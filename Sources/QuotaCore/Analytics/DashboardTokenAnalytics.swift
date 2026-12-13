@@ -44,17 +44,9 @@ public struct DashboardTokenBreakdown: Sendable, Equatable {
     }
 }
 
-private struct IndexedUsageSnapshot {
-    let index: Int
-    let snapshot: UsageSnapshot
-}
-
 private struct SelectedSnapshotDayPoint {
     let point: DailyUsagePoint
-    let capturedAt: Date
     let snapshotIndex: Int
-    let reportsTokenSplit: Bool
-    let reportsCost: Bool
 }
 
 public extension UsageAnalytics {
@@ -73,45 +65,16 @@ public extension UsageAnalytics {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
 
-        let connectedAccountIDs = Set(accounts.map(\.id))
-        let connectedSnapshots = snapshots.enumerated().compactMap { index, snapshot in
-            connectedAccountIDs.contains(snapshot.accountID)
-                ? IndexedUsageSnapshot(index: index, snapshot: snapshot)
-                : nil
-        }
-        let candidateSnapshots: [IndexedUsageSnapshot]
-        if dayCount == nil {
-            candidateSnapshots = connectedSnapshots
-        } else {
-            var latestByAccount: [UUID: IndexedUsageSnapshot] = [:]
-            for candidate in connectedSnapshots {
-                guard let current = latestByAccount[candidate.snapshot.accountID] else {
-                    latestByAccount[candidate.snapshot.accountID] = candidate
-                    continue
-                }
-                if isMoreRecent(candidate, than: current) {
-                    latestByAccount[candidate.snapshot.accountID] = candidate
-                }
-            }
-            candidateSnapshots = Array(latestByAccount.values)
-        }
+        let fixedStart = dayCount.map { calendar.date(byAdding: .day, value: -max(1, $0), to: end)! }
+        var start = fixedStart ?? calendar.startOfDay(for: now)
 
-        let start: Date
-        if let dayCount {
-            let normalizedDayCount = max(1, dayCount)
-            start = calendar.date(byAdding: .day, value: -normalizedDayCount, to: end)!
-        } else {
-            let earliestBucket = candidateSnapshots
-                .compactMap { $0.snapshot.dailyUsage.value }
-                .flatMap { $0 }
-                .map(\.date)
-                .filter { $0.timeIntervalSinceReferenceDate.isFinite && $0 < end }
-                .min()
-            start = earliestBucket.map { calendar.startOfDay(for: $0) }
-                ?? calendar.startOfDay(for: now)
+        // Keep the original positions so later entries break capture-time ties.
+        func isOlder(_ lhs: Int, _ rhs: Int) -> Bool {
+            let left = snapshots[lhs].capturedAt
+            let right = snapshots[rhs].capturedAt
+            return left == right ? lhs < rhs : left < right
         }
-        let interval = DateInterval(start: start, end: end)
-
+        let indicesByAccount = Dictionary(grouping: snapshots.indices) { snapshots[$0].accountID }
         var pointsByDay: [Date: DailyUsagePoint] = [:]
         var allDailyValuesAreValid = true
         var dailyReportingCount = 0
@@ -123,52 +86,55 @@ public extension UsageAnalytics {
         var splitOutput = 0
         var splitValuesAreValid = true
 
-        let candidatesByAccount = Dictionary(
-            grouping: candidateSnapshots,
-            by: { $0.snapshot.accountID }
-        )
         for account in accounts {
-            let dailySnapshots = (candidatesByAccount[account.id] ?? []).filter {
-                $0.snapshot.dailyUsage.value != nil
+            guard let indices = indicesByAccount[account.id] else { continue }
+            let candidates: [Int]
+            if dayCount == nil {
+                candidates = indices.sorted(by: isOlder)
+            } else {
+                guard let latest = indices.max(by: isOlder) else { continue }
+                candidates = [latest]
             }
-            guard !dailySnapshots.isEmpty else { continue }
+            let dailySnapshots = candidates.filter { snapshots[$0].dailyUsage.value != nil }
+            guard let latestDailyIndex = dailySnapshots.last else { continue }
             dailyReportingCount += 1
 
-            var selectedPointsByDay: [Date: SelectedSnapshotDayPoint] = [:]
-            for candidate in dailySnapshots {
-                var snapshotPointsByDay: [Date: DailyUsagePoint] = [:]
-                for point in candidate.snapshot.dailyUsage.value ?? []
-                    where interval.containsHalfOpen(point.date)
-                {
-                    let day = calendar.startOfDay(for: point.date)
-                    guard let combined = combinedDailyPoint(
-                        snapshotPointsByDay[day],
-                        point,
-                        day: day
-                    ) else {
+            // Most timestamps repeat between reports. Cache their position in the daily
+            // series, mapping any intraday buckets to the same UTC midnight.
+            var positionByDate: [Date: Int] = [:]
+            var selectedDays: [SelectedSnapshotDayPoint] = []
+            for index in dailySnapshots {
+                for point in snapshots[index].dailyUsage.value ?? [] {
+                    guard point.date.timeIntervalSinceReferenceDate.isFinite, point.date < end else {
+                        continue
+                    }
+                    if let fixedStart, point.date < fixedStart { continue }
+                    let cached = positionByDate[point.date]
+                    let day = cached.map { selectedDays[$0].point.date }
+                        ?? calendar.startOfDay(for: point.date)
+                    let position = cached ?? positionByDate[day]
+                    start = min(start, day)
+                    // Combine duplicate buckets within each report. Later reports replace them.
+                    let current = position.map { selectedDays[$0] }
+                    let previous = current?.snapshotIndex == index ? current?.point : nil
+                    guard let combined = combinedDailyPoint(previous, point, day: day) else {
                         allDailyValuesAreValid = false
                         continue
                     }
-                    snapshotPointsByDay[day] = combined
-                }
-
-                let reportsTokenSplit = reportsTokenSplit(candidate.snapshot)
-                for (day, point) in snapshotPointsByDay {
-                    if let current = selectedPointsByDay[day],
-                       !isMoreRecent(candidate, than: current) {
-                        continue
+                    let selection = SelectedSnapshotDayPoint(point: combined, snapshotIndex: index)
+                    if let position {
+                        selectedDays[position] = selection
+                    } else {
+                        positionByDate[day] = selectedDays.count
+                        selectedDays.append(selection)
                     }
-                    selectedPointsByDay[day] = SelectedSnapshotDayPoint(
-                        point: point,
-                        capturedAt: candidate.snapshot.capturedAt,
-                        snapshotIndex: candidate.index,
-                        reportsTokenSplit: reportsTokenSplit,
-                        reportsCost: candidate.snapshot.costUSD.value != nil
-                    )
+                    if cached == nil, point.date != day {
+                        positionByDate[point.date] = positionByDate[day]
+                    }
                 }
             }
 
-            let selectedPoints = selectedPointsByDay.values.map(\.point)
+            let selectedPoints = selectedDays.lazy.map(\.point)
             for point in selectedPoints {
                 let day = point.date
                 guard let combined = combinedDailyPoint(pointsByDay[day], point, day: day) else {
@@ -180,19 +146,17 @@ public extension UsageAnalytics {
 
             let reportsSplit: Bool
             let reportsCost: Bool
-            if selectedPointsByDay.isEmpty {
-                let latestDailySnapshot = dailySnapshots.max {
-                    isMoreRecent($1, than: $0)
-                }
-                reportsSplit = latestDailySnapshot.map { reportsTokenSplit($0.snapshot) } ?? false
-                reportsCost = latestDailySnapshot?.snapshot.costUSD.value != nil
+            if selectedDays.isEmpty {
+                let latestDailySnapshot = snapshots[latestDailyIndex]
+                reportsSplit = reportsTokenSplit(latestDailySnapshot)
+                reportsCost = latestDailySnapshot.costUSD.value != nil
             } else {
-                reportsSplit = selectedPointsByDay.values.allSatisfy(\.reportsTokenSplit)
-                reportsCost = selectedPointsByDay.values.allSatisfy(\.reportsCost)
+                reportsSplit = selectedDays.allSatisfy { reportsTokenSplit(snapshots[$0.snapshotIndex]) }
+                reportsCost = selectedDays.allSatisfy { snapshots[$0.snapshotIndex].costUSD.value != nil }
             }
             if reportsCost {
                 costReportingCount += 1
-                if !selectedPointsByDay.isEmpty {
+                if !selectedDays.isEmpty {
                     costContributingProviders.insert(account.kind.provider)
                 }
             }
@@ -247,7 +211,7 @@ public extension UsageAnalytics {
         let hasValidSplit = splitReportingCount > 0 && splitValuesAreValid
 
         return DashboardTokenBreakdown(
-            interval: interval,
+            interval: DateInterval(start: start, end: end),
             dailyPoints: dailyPoints,
             totalTokens: totalTokens,
             uncachedInputTokens: hasValidSplit ? splitInput - splitCached : nil,
@@ -260,26 +224,6 @@ public extension UsageAnalytics {
             accountsReportingCost: costReportingCount,
             costContributingProviders: costContributingProviders
         )
-    }
-
-    private static func isMoreRecent(
-        _ candidate: IndexedUsageSnapshot,
-        than current: IndexedUsageSnapshot
-    ) -> Bool {
-        if candidate.snapshot.capturedAt != current.snapshot.capturedAt {
-            return candidate.snapshot.capturedAt > current.snapshot.capturedAt
-        }
-        return candidate.index > current.index
-    }
-
-    private static func isMoreRecent(
-        _ candidate: IndexedUsageSnapshot,
-        than current: SelectedSnapshotDayPoint
-    ) -> Bool {
-        if candidate.snapshot.capturedAt != current.capturedAt {
-            return candidate.snapshot.capturedAt > current.capturedAt
-        }
-        return candidate.index > current.snapshotIndex
     }
 
     private static func reportsTokenSplit(_ snapshot: UsageSnapshot) -> Bool {
@@ -430,11 +374,5 @@ public extension UsageAnalytics {
         guard left >= 0, right >= 0 else { return nil }
         let (result, overflow) = left.addingReportingOverflow(right)
         return overflow ? nil : result
-    }
-}
-
-private extension DateInterval {
-    func containsHalfOpen(_ date: Date) -> Bool {
-        date >= start && date < end
     }
 }

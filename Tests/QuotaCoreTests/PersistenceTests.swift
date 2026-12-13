@@ -3,6 +3,72 @@ import XCTest
 @testable import QuotaCore
 
 final class PersistenceTests: XCTestCase {
+    func testLatestReadingsHandleUnsortedHistoryAndKeepFirstTie() {
+        let first = UUID()
+        let second = UUID()
+        let timestamp = Date(timeIntervalSinceReferenceDate: 123.5)
+        let state = PersistentState(snapshots: [
+            .awaitingRefresh(accountID: first, source: .manual, at: timestamp),
+            .awaitingRefresh(accountID: second, source: .manual, at: timestamp),
+            .awaitingRefresh(accountID: first, source: .manual, at: timestamp.addingTimeInterval(-1)),
+            .awaitingRefresh(accountID: second, source: .manual, at: timestamp.addingTimeInterval(1)),
+            .awaitingRefresh(accountID: first, source: .manual, at: timestamp)
+        ])
+
+        XCTAssertEqual(state.latestSnapshotsByAccount, [first: state.snapshots[0], second: state.snapshots[3]])
+    }
+
+    func testRepeatedSavesPreserveJSONAndInvalidateChangedHistoryEvenWithTheSameID() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LocalDataStore(directoryURL: directory)
+        let file = directory.appendingPathComponent(LocalDataStore.stateFileName)
+        let account = try makeAccount(kind: .chatGPTPro)
+        let original = UsageSnapshot.awaitingRefresh(accountID: account.id, source: .manual, at: Date())
+        let retained = try makeManualSnapshot(accountID: account.id, capturedAt: Date(), usedPercent: 43, resetAt: nil)
+        var state = PersistentState(accounts: [account], snapshots: [original, retained])
+        try await store.save(state)
+
+        state.accounts[0].displayName = "Braces ]}, \"quotes\", slash / and a newline\n中"
+        // Change a metric while preserving the snapshot ID and capture time.
+        var fields = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any]
+        )
+        fields["totalTokens"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Metric<Int>.available(42)))
+        state.snapshots[0] = try JSONDecoder().decode(
+            UsageSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: fields)
+        )
+        state.snapshots.append(.awaitingRefresh(accountID: account.id, source: .chatGPTAppServer, at: Date()))
+        try await store.save(state)
+        XCTAssertEqual(try JSONDecoder().decode(PersistentState.self, from: Data(contentsOf: file)), state)
+
+        state.snapshots.removeFirst()
+        try await store.save(state)
+        XCTAssertEqual(try JSONDecoder().decode(PersistentState.self, from: Data(contentsOf: file)), state)
+        try await store.save(PersistentState())
+        XCTAssertEqual(try JSONDecoder().decode(PersistentState.self, from: Data(contentsOf: file)), PersistentState())
+    }
+
+    func testFutureSchemaIsRejectedBeforeDecodingItsContentsAndNeverRewritten() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LocalDataStore(directoryURL: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(LocalDataStore.stateFileName)
+        let version = PersistentState.currentSchemaVersion + 1
+        let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": version, "unknown": "future"])
+        try data.write(to: file)
+
+        do {
+            _ = try await store.load()
+            XCTFail("Expected the future schema to be rejected")
+        } catch let error as LocalDataStoreError {
+            XCTAssertEqual(error, .unsupportedSchema(found: version, supported: PersistentState.currentSchemaVersion))
+        }
+        XCTAssertEqual(try Data(contentsOf: file), data)
+    }
+
     func testLocalDataRoundTripKeepsAccountsAndHistory() async throws {
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

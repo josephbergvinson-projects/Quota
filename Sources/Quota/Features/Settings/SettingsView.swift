@@ -20,7 +20,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("Automatic refresh applies to connected ChatGPT, Claude, OpenAI API, and Anthropic API accounts.")
+                Text("Automatic refresh includes Antigravity. Gemini Apps readings are recorded manually.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -61,6 +61,10 @@ struct SettingsView: View {
                 Label(
                     "Claude Pro and Max use Anthropic's local Claude Code client. Quota receives reported usage windows without reading Claude credentials.",
                     systemImage: "sun.max"
+                )
+                Label(
+                    "Antigravity uses the current Google sign-in in agy. Record Gemini Apps limits, AI credits and the Ultra coding agent allowance manually.",
+                    systemImage: "sparkle"
                 )
             }
             .font(.callout)

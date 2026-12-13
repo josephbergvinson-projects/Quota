@@ -24,7 +24,7 @@ struct OverviewDashboardView: View {
                 } label: {
                     Label("Refresh All", systemImage: "arrow.clockwise")
                 }
-                .disabled(model.isRefreshing)
+                .disabled(model.isRefreshing || !model.hasRefreshableAccounts)
                 .help("Refresh all connected provider accounts")
             }
         }
@@ -37,7 +37,9 @@ struct OverviewDashboardView: View {
                 if hasDailyTokenReporting {
                     summaryMetrics
                 }
-                recommendation
+                if model.hasRefreshableAccounts {
+                    recommendation
+                }
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Accounts")
@@ -83,7 +85,7 @@ struct OverviewDashboardView: View {
                     .font(.largeTitle.weight(.semibold))
                 Text("Known limits are kept separate from metrics providers do not expose.")
                     .foregroundStyle(.secondary)
-                Text("Readings older than six hours are marked stale and excluded from recommendations.")
+                Text("Recommendations use connected accounts refreshed in the last six hours.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -225,7 +227,7 @@ struct OverviewDashboardView: View {
         ContentUnavailableView {
             Label("No accounts yet", systemImage: "gauge.with.dots.needle.0percent")
         } description: {
-            Text("Add a ChatGPT, Claude, OpenAI API, or Anthropic API account to start tracking capacity.")
+            Text("Add an OpenAI, Anthropic, or Google account to start tracking capacity.")
         } actions: {
             Button("Add Account…") {
                 model.isShowingAddAccount = true
@@ -236,12 +238,7 @@ struct OverviewDashboardView: View {
     }
 
     private var tokenBreakdown: DashboardTokenBreakdown {
-        UsageAnalytics.tokenBreakdown(
-            accounts: model.accounts,
-            snapshots: model.state.snapshots,
-            now: model.now,
-            dayCount: selectedRange.dayCount
-        )
+        model.tokenBreakdown(range: selectedRange)
     }
 
     private var totalTokenDetail: String {
@@ -307,7 +304,11 @@ private struct AccountCapacityCard: View {
                         .foregroundStyle(.tertiary)
                 }
 
-                CapacityBar(capacity: capacity)
+                if capacity.account.kind == .antigravity {
+                    antigravityCapacity
+                } else {
+                    CapacityBar(capacity: capacity)
+                }
 
                 if let bankedResetCredits, bankedResetCredits.availableCount > 0 {
                     let description = bankedResetDescription(bankedResetCredits)
@@ -330,7 +331,7 @@ private struct AccountCapacityCard: View {
                 HStack {
                     if let reset = capacity.nextResetAt {
                         Label(
-                            "Next reset \(reset.formatted(date: .abbreviated, time: .shortened))",
+                            "\(capacity.account.kind == .antigravity ? "Gemini reset" : "Next reset") \(reset.formatted(date: .abbreviated, time: .shortened))",
                             systemImage: "clock"
                         )
                     } else if capacity.windowActivation == .startsOnFirstUse {
@@ -353,6 +354,14 @@ private struct AccountCapacityCard: View {
                     Label("Refresh failed · showing the last saved reading", systemImage: "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(.red)
+                        .lineLimit(metadataLineLimit)
+                } else if !capacity.account.kind.canRefresh {
+                    Label(capacity.capturedAt.map {
+                        let prefix = capacity.isStale ? "Stale · recorded" : "Recorded"
+                        return "\(prefix) \($0.formatted(.relative(presentation: .named)))"
+                    } ?? "Record usage in account details", systemImage: "pencil")
+                        .font(.caption)
+                        .foregroundStyle(capacity.isStale ? Color.orange : Color.secondary)
                         .lineLimit(metadataLineLimit)
                 } else if let capturedAt = capacity.capturedAt {
                     Label(
@@ -387,6 +396,41 @@ private struct AccountCapacityCard: View {
                 .stroke(.quaternary, lineWidth: 1)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var antigravityCapacity: some View {
+        HStack(spacing: 14) {
+            poolBar("Gemini", remaining: capacity.remainingFraction)
+            if let snapshot = model.latestSnapshots[capacity.account.id],
+               let other = UsageAnalytics.antigravityThirdPartyRemaining(in: snapshot, now: model.now) {
+                poolBar("Claude/GPT", remaining: other)
+            }
+        }
+    }
+
+    private func poolBar(_ name: String, remaining: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(name)
+                    .font(.caption.weight(.medium))
+                Spacer(minLength: 0)
+                Text(remaining.map { "\(QuotaFormat.percentage($0)) left" } ?? "—")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            if let remaining {
+                let status: CapacityStatus = capacity.isStale || didRefreshFail
+                    ? .stale : .freshStatus(forRemainingFraction: remaining)
+                CapacityProgressIndicator(remainingFraction: remaining, status: status)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue(remaining.map { "\(QuotaFormat.percentage($0)) left" } ?? "Unavailable")
     }
 
     private var bankedResetCredits: BankedResetCredits? {

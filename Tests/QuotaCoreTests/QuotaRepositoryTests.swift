@@ -3,6 +3,102 @@ import XCTest
 @testable import QuotaCore
 
 final class QuotaRepositoryTests: XCTestCase {
+    func testMultiAccountRefreshSavesValidReadingsTogetherAndSkipsInvalidReplies() async throws {
+        let events = RemovalEventRecorder()
+        let store = InspectablePersistentStateStore(eventRecorder: events)
+        let repository = QuotaRepository(dataStore: store, credentialStore: NeverUseCredentialStore())
+        let first = try makeAccount(kind: .chatGPTPro)
+        let second = try makeAccount(kind: .claudeMax)
+        let wrong = try makeAccount(kind: .claudePro)
+        let invalid = try makeAccount(kind: .chatGPTPro)
+        for account in [first, second, wrong, invalid] {
+            _ = try await repository.add(account: account, credential: nil)
+        }
+        events.reset()
+        let now = Date()
+        let firstReading = UsageSnapshot.awaitingRefresh(accountID: first.id, source: .chatGPTAppServer, at: now)
+        let secondReading = UsageSnapshot.awaitingRefresh(accountID: second.id, source: .claudeCodeOAuth, at: now)
+        let missing = UUID()
+        let batch = try await repository.recordRefreshes([
+            first.id: ProviderFetchResult(snapshot: firstReading, resolvedAccountKind: .chatGPTPlus),
+            second.id: ProviderFetchResult(snapshot: secondReading),
+            wrong.id: ProviderFetchResult(snapshot: secondReading),
+            missing: ProviderFetchResult(snapshot: firstReading),
+            invalid.id: ProviderFetchResult(snapshot: .awaitingRefresh(
+                accountID: invalid.id, source: .chatGPTAppServer, at: Date(timeIntervalSinceReferenceDate: .nan)
+            ))
+        ])
+        XCTAssertEqual(events.values, [.stateSave(accountCount: 4, snapshotCount: 2)])
+        XCTAssertEqual(batch.failures, [missing: .accountNotFound, wrong.id: .snapshotSourceMismatch,
+                                       invalid.id: .invalidReading])
+        XCTAssertEqual(batch.state.accounts.first?.kind, .chatGPTPlus)
+        XCTAssertEqual(batch.state.latestSnapshotsByAccount, [first.id: firstReading, second.id: secondReading])
+        let saved = await store.load()
+        XCTAssertEqual(batch.state, saved)
+        events.reset()
+        _ = try await repository.recordRefreshes([first.id: ProviderFetchResult(snapshot: firstReading)])
+        XCTAssertTrue(events.values.isEmpty)
+    }
+
+    func testFailedRefreshBatchDoesNotPublishAnyChanges() async throws {
+        let store = InspectablePersistentStateStore()
+        let repository = QuotaRepository(dataStore: store, credentialStore: NeverUseCredentialStore())
+        let account = try makeAccount(kind: .chatGPTPro)
+        let original = try await repository.add(account: account, credential: nil)
+        await store.failNextSave()
+        do {
+            _ = try await repository.recordRefreshes([account.id: ProviderFetchResult(
+                snapshot: .awaitingRefresh(accountID: account.id, source: .chatGPTAppServer, at: .now),
+                resolvedAccountKind: .chatGPTPlus
+            )])
+            XCTFail("The failed write should be reported")
+        } catch {
+            XCTAssertEqual(error as? RepositoryRemovalFixtureError, .saveFailed)
+        }
+        let retained = try await repository.load()
+        XCTAssertEqual(original, retained)
+    }
+
+    func testAntigravityIdentitySurvivesEditsAndRelaunchWithoutPersistingEmail() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LocalDataStore(directoryURL: directory)
+        let repo = QuotaRepository(dataStore: store, credentialStore: NeverUseCredentialStore())
+        let account = try makeAccount(kind: .antigravity)
+        func result(_ id: UUID, email: String = "first@example.com") -> ProviderFetchResult {
+            ProviderFetchResult(
+                snapshot: .awaitingRefresh(accountID: id, source: .antigravity, at: .now),
+                providerAccountLabel: email,
+                providerIdentityKey: "email:" + email
+            )
+        }
+        let first = result(account.id)
+        _ = try await repo.addAntigravity(account: account, reading: first)
+        let copy = try makeAccount(kind: .antigravity)
+        do {
+            _ = try await repo.addAntigravity(account: copy, reading: result(copy.id))
+            XCTFail("Expected a duplicate identity to be rejected")
+        } catch {
+            XCTAssertEqual(error as? QuotaRepositoryError, .antigravityAlreadyConnected)
+        }
+        let billing = try SubscriptionBillingDetails(planName: "Google AI Pro", renewalDate: nil, costCADCents: nil)
+        let edited = try ConnectedAccount(
+            id: account.id, displayName: "Renamed", kind: .antigravity, subscriptionBilling: billing
+        )
+        _ = try await repo.update(account: edited, replacementCredential: nil)
+        let bytes = try Data(contentsOf: directory.appendingPathComponent(LocalDataStore.stateFileName))
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("example.com"))
+        let reopened = QuotaRepository(dataStore: store, credentialStore: NeverUseCredentialStore())
+        let batch = try await reopened.recordRefreshes([account.id: result(account.id, email: "second@example.com")])
+        XCTAssertEqual(batch.failures[account.id], .antigravityAccountMismatch)
+        XCTAssertEqual(batch.state.snapshots, [first.snapshot])
+        XCTAssertEqual(batch.state.accounts.first?.subscriptionBilling, billing)
+        let refreshed = try await reopened.recordRefreshes([account.id: result(account.id)])
+        XCTAssertTrue(refreshed.failures.isEmpty)
+        let removal = try await reopened.remove(accountID: account.id)
+        XCTAssertTrue(removal.state.snapshots.isEmpty)
+    }
+
     func testAPIAccountAdditionPersistsMetadataBeforeSavingCredential() async throws {
         let eventRecorder = RemovalEventRecorder()
         let dataStore = InspectablePersistentStateStore(eventRecorder: eventRecorder)

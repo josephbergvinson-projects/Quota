@@ -3,6 +3,7 @@ import Foundation
 public enum ProviderKind: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
     case openAI
     case anthropic
+    case google
 
     public var id: String { rawValue }
 
@@ -12,12 +13,15 @@ public enum ProviderKind: String, Codable, CaseIterable, Hashable, Identifiable,
             "OpenAI"
         case .anthropic:
             "Anthropic"
+        case .google:
+            "Google"
         }
     }
 }
 
 public enum UsageDataSourceKind: String, Codable, Sendable {
     case manual
+    case antigravity
     case chatGPTAppServer
     case claudeCodeOAuth
     case openAIAdminAPI
@@ -35,6 +39,9 @@ public enum AccountKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case claudeSubscription
     case openAIAPI
     case anthropicAPI
+    case antigravity
+    case geminiApps
+    case googleAIUltraAgents
 
     public static let allCases: [AccountKind] = [
         .chatGPTPlus,
@@ -42,7 +49,10 @@ public enum AccountKind: String, Codable, CaseIterable, Identifiable, Sendable {
         .openAIAPI,
         .claudePro,
         .claudeMax,
-        .anthropicAPI
+        .anthropicAPI,
+        .antigravity,
+        .geminiApps,
+        .googleAIUltraAgents
     ]
 
     public var id: String { rawValue }
@@ -53,6 +63,8 @@ public enum AccountKind: String, Codable, CaseIterable, Identifiable, Sendable {
             .openAI
         case .claudePro, .claudeMax, .claudeSubscription, .anthropicAPI:
             .anthropic
+        case .antigravity, .geminiApps, .googleAIUltraAgents:
+            .google
         }
     }
 
@@ -66,6 +78,10 @@ public enum AccountKind: String, Codable, CaseIterable, Identifiable, Sendable {
             .openAIAdminAPI
         case .anthropicAPI:
             .anthropicAdminAPI
+        case .antigravity:
+            .antigravity
+        case .geminiApps, .googleAIUltraAgents:
+            .manual
         }
     }
 
@@ -87,6 +103,12 @@ public enum AccountKind: String, Codable, CaseIterable, Identifiable, Sendable {
             "OpenAI API organization"
         case .anthropicAPI:
             "Anthropic API organization"
+        case .antigravity:
+            "Google Antigravity"
+        case .geminiApps:
+            "Google Gemini Apps"
+        case .googleAIUltraAgents:
+            "Google AI Ultra · Coding agents"
         }
     }
 
@@ -108,6 +130,12 @@ public enum AccountKind: String, Codable, CaseIterable, Identifiable, Sendable {
             "OpenAI API"
         case .anthropicAPI:
             "Anthropic API"
+        case .antigravity:
+            "Antigravity"
+        case .geminiApps:
+            "Gemini Apps"
+        case .googleAIUltraAgents:
+            "Ultra agents"
         }
     }
 
@@ -115,7 +143,7 @@ public enum AccountKind: String, Codable, CaseIterable, Identifiable, Sendable {
         switch dataSource {
         case .openAIAdminAPI, .anthropicAdminAPI:
             true
-        case .manual, .chatGPTAppServer, .claudeCodeOAuth:
+        case .manual, .chatGPTAppServer, .claudeCodeOAuth, .antigravity:
             false
         }
     }
@@ -132,6 +160,16 @@ public enum AccountKind: String, Codable, CaseIterable, Identifiable, Sendable {
         isChatGPTSubscription || isClaudeSubscription
     }
 
+    public var isSubscription: Bool {
+        isManagedSubscription || provider == .google
+    }
+
+    public var reportsIdentity: Bool {
+        isManagedSubscription || self == .antigravity
+    }
+
+    public var canRefresh: Bool { dataSource != .manual }
+
     public var isAPIOrganization: Bool {
         dataSource == .openAIAdminAPI || dataSource == .anthropicAdminAPI
     }
@@ -144,6 +182,8 @@ public struct ConnectedAccount: Codable, Identifiable, Equatable, Sendable {
     public var organizationIdentifier: String?
     public let createdAt: Date
     public let subscriptionBilling: SubscriptionBillingDetails?
+    // Antigravity uses the system CLI profile. Bind its readings without storing a raw email.
+    var antigravityIdentityDigest: Data?
 
     public init(
         id: UUID = UUID(),
@@ -170,7 +210,7 @@ public struct ConnectedAccount: Codable, Identifiable, Equatable, Sendable {
         }
         self.organizationIdentifier = normalizedOrganizationIdentifier
         self.createdAt = createdAt
-        if kind.isManagedSubscription, let subscriptionBilling {
+        if kind.isSubscription, let subscriptionBilling {
             let details = try SubscriptionBillingDetails(
                 planName: subscriptionBilling.planName,
                 renewalDate: subscriptionBilling.renewalDate,
@@ -183,7 +223,7 @@ public struct ConnectedAccount: Codable, Identifiable, Equatable, Sendable {
     }
 
     public func validated() throws -> ConnectedAccount {
-        try ConnectedAccount(
+        var account = try ConnectedAccount(
             id: id,
             displayName: displayName,
             kind: kind,
@@ -191,6 +231,8 @@ public struct ConnectedAccount: Codable, Identifiable, Equatable, Sendable {
             createdAt: createdAt,
             subscriptionBilling: subscriptionBilling
         )
+        account.antigravityIdentityDigest = antigravityIdentityDigest
+        return account
     }
 }
 

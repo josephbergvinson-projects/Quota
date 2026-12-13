@@ -345,6 +345,70 @@ final class DashboardTokenAnalyticsTests: XCTestCase {
         }
     }
 
+    func testTiedSnapshotsUseLastReportAndCombineOnlyItsSameDayBuckets() throws {
+        let now = utcDate(year: 2026, month: 9, day: 2, hour: 12)
+        let account = try makeAccount(kind: .openAIAPI)
+        let day = utcDate(year: 2026, month: 9, day: 1)
+        let previous = makeSnapshot(
+            accountID: account.id,
+            capturedAt: now,
+            inputMetric: unavailableMetric(),
+            cachedMetric: unavailableMetric(),
+            outputMetric: unavailableMetric(),
+            points: [DailyUsagePoint(date: day, unattributedTokens: 100)]
+        )
+        let replacement = makeSnapshot(
+            accountID: account.id,
+            capturedAt: now,
+            inputMetric: .available(12),
+            cachedMetric: .available(0),
+            outputMetric: .available(0),
+            points: [
+                DailyUsagePoint(date: day.addingTimeInterval(60), inputTokens: 3),
+                DailyUsagePoint(date: now, inputTokens: 4),
+                DailyUsagePoint(date: day, inputTokens: 5)
+            ]
+        )
+
+        for dayCount: Int? in [7, nil] {
+            let result = UsageAnalytics.tokenBreakdown(
+                accounts: [account],
+                snapshots: [previous, replacement],
+                now: now,
+                dayCount: dayCount
+            )
+            XCTAssertEqual(result.dailyPoints.map(\.inputTokens), [8, 4])
+            XCTAssertEqual(result.totalTokens, 12)
+            XCTAssertEqual(result.uncachedInputTokens, 12)
+        }
+    }
+
+    func testUnavailableLatestReportDoesNotReviveFixedRangeHistory() throws {
+        let now = utcDate(year: 2026, month: 9, day: 2, hour: 12)
+        let account = try makeAccount(kind: .openAIAPI)
+        let previous = makeSnapshot(
+            accountID: account.id,
+            capturedAt: now.addingTimeInterval(-60),
+            inputMetric: .available(1),
+            cachedMetric: .available(0),
+            outputMetric: .available(0),
+            points: [DailyUsagePoint(date: now, inputTokens: 1)]
+        )
+        let latest = UsageSnapshot.awaitingRefresh(
+            accountID: account.id, source: .openAIAdminAPI, at: now
+        )
+
+        let fixed = UsageAnalytics.tokenBreakdown(
+            accounts: [account], snapshots: [latest, previous], now: now, dayCount: 7
+        )
+        let history = UsageAnalytics.tokenBreakdown(
+            accounts: [account], snapshots: [latest, previous], now: now, dayCount: nil
+        )
+        XCTAssertNil(fixed.totalTokens)
+        XCTAssertEqual(fixed.accountsReportingDailyUsage, 0)
+        XCTAssertEqual(history.totalTokens, 1)
+    }
+
     func testCostProviderQualificationExcludesAwaitingAnthropicAccount() throws {
         let now = utcDate(year: 2026, month: 9, day: 2, hour: 12)
         let openAIAccount = try makeAccount(name: "OpenAI API", kind: .openAIAPI)

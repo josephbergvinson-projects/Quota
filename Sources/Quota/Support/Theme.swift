@@ -8,6 +8,8 @@ extension ProviderKind {
             Color(red: 0.08, green: 0.58, blue: 0.45)
         case .anthropic:
             Color(red: 0.82, green: 0.42, blue: 0.27)
+        case .google:
+            Color(red: 0.23, green: 0.48, blue: 0.95)
         }
     }
 
@@ -17,6 +19,8 @@ extension ProviderKind {
             "sparkles"
         case .anthropic:
             "sun.max.fill"
+        case .google:
+            "sparkle"
         }
     }
 }

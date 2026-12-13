@@ -82,9 +82,10 @@ struct AccountEditorView: View {
                     }
                 }
 
-                if accountKind.isManagedSubscription {
+                if accountKind.isSubscription {
                     Section("Subscription Billing") {
-                        TextField("Plan on invoice (optional)", text: $subscriptionPlan)
+                        TextField("Plan on invoice (optional)", text: $subscriptionPlan,
+                                  prompt: Text(accountKind.provider == .google ? "e.g. Google AI Ultra" : ""))
                         TextField("Cost per billing cycle (CAD)", text: $subscriptionCost, prompt: Text("e.g. 129.99"))
                         Toggle("Record a renewal date", isOn: $hasRenewalDate)
                         if hasRenewalDate {
@@ -95,9 +96,7 @@ struct AccountEditorView: View {
                         Text("Optional. Copy the details from your invoice or billing settings. Quota does not fetch billing data or advance this date automatically.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if let url = URL(string: accountKind.isClaudeSubscription
-                            ? "https://claude.ai/settings/billing"
-                            : "https://chatgpt.com/#settings/Billing") {
+                        if let url = billingURL {
                             Link("Open provider billing settings", destination: url)
                         }
                     }
@@ -125,6 +124,26 @@ struct AccountEditorView: View {
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    }
+                } else if accountKind == .antigravity {
+                    Section("Connection") {
+                        Label("Use the current Google sign-in in Antigravity CLI.", systemImage: "person.badge.key")
+                        Text("Quota reads Gemini and Claude/GPT limits separately. Use Google’s Antigravity CLI 1.5.30 or later. If needed, run agy login in Terminal, then refresh.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let url = URL(string: "https://antigravity.google/docs/getting-started/?tab=cli") {
+                            Link("Set up Antigravity CLI", destination: url)
+                        }
+                    }
+                } else if accountKind == .googleAIUltraAgents {
+                    Section("Usage") {
+                        UltraAgentsHelp()
+                    }
+                } else if accountKind == .geminiApps {
+                    Section("Usage") {
+                        Text("Gemini Apps has its own limits. After adding the account, use Record Usage to paste or enter the readings from Google. Automatic refresh applies to Antigravity separately.")
+                            .font(.callout)
+                        GoogleUsageLink()
                     }
                 } else if accountKind.isChatGPTSubscription {
                     Section("Connection") {
@@ -162,6 +181,7 @@ struct AccountEditorView: View {
                 }
             }
             .formStyle(.grouped)
+            .disabled(isSaving)
 
             Divider()
 
@@ -170,6 +190,7 @@ struct AccountEditorView: View {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
+                .disabled(isSaving)
                 Spacer()
                 if isSaving {
                     ProgressView()
@@ -185,6 +206,15 @@ struct AccountEditorView: View {
         }
         .frame(width: 520, height: accountKind.requiresCredential ? 500 : 600)
         .navigationTitle(mode.title)
+        .interactiveDismissDisabled(isSaving)
+    }
+
+    private var billingURL: URL? {
+        switch accountKind.provider {
+        case .google: URL(string: "https://one.google.com/settings")
+        case .anthropic: URL(string: "https://claude.ai/settings/billing")
+        case .openAI: URL(string: "https://chatgpt.com/#settings/Billing")
+        }
     }
 
     private var credentialGuidance: String {
@@ -194,7 +224,7 @@ struct AccountEditorView: View {
         case .anthropicAPI:
             "Use an Anthropic Admin API key (sk-ant-admin…) for a Claude Console organization. Workspace keys cannot access organization usage reports."
         case .chatGPTPlus, .chatGPTPro, .chatGPTSubscription,
-             .claudePro, .claudeMax, .claudeSubscription:
+             .claudePro, .claudeMax, .claudeSubscription, .antigravity, .geminiApps, .googleAIUltraAgents:
             "Use a supported provider credential."
         }
     }
@@ -207,7 +237,7 @@ struct AccountEditorView: View {
         if accountKind.isClaudeSubscription {
             return "Connect Claude"
         }
-        return "Add Account"
+        return accountKind == .antigravity ? "Connect Antigravity" : "Add Account"
     }
 
     private func save() {
@@ -216,7 +246,7 @@ struct AccountEditorView: View {
 
         do {
             let existing = mode.existingAccount
-            let billing: SubscriptionBillingDetails? = if accountKind.isManagedSubscription {
+            let billing: SubscriptionBillingDetails? = if accountKind.isSubscription {
                 try SubscriptionBillingDetails(
                     planName: subscriptionPlan,
                     renewalDate: hasRenewalDate ? renewalDate : nil,
@@ -235,7 +265,7 @@ struct AccountEditorView: View {
             )
 
             let replacementCredential: ProviderCredential?
-            if credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !account.kind.requiresCredential || credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 if existing == nil, account.kind.requiresCredential {
                     throw CredentialStoreError.emptyCredential
                 }
@@ -246,7 +276,15 @@ struct AccountEditorView: View {
 
             Task {
                 let succeeded: Bool
-                if existing == nil {
+                if existing == nil, account.kind == .antigravity {
+                    do {
+                        try await model.connectAntigravity(account)
+                        succeeded = true
+                    } catch {
+                        validationMessage = error.localizedDescription
+                        succeeded = false
+                    }
+                } else if existing == nil {
                     succeeded = await model.addAccount(
                         account,
                         credential: replacementCredential,

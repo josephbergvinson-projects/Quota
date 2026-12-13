@@ -170,6 +170,16 @@ public enum UsageAnalytics {
         )
     }
 
+    /// Antigravity's Claude/GPT pool can be exhausted while Gemini is still available.
+    /// Only display a second figure when the CLI actually reported an active limit.
+    public static func antigravityThirdPartyRemaining(in snapshot: UsageSnapshot, now: Date) -> Double? {
+        guard snapshot.source == .antigravity else { return nil }
+        return snapshot.quotaWindows.value?
+            .filter { $0.identifier.hasPrefix("3p-") && ($0.resetsAt.map { $0 > now } ?? true) }
+            .map { $0.remainingPercent / 100 }
+            .min()
+    }
+
     public static func capacity(
         for account: ConnectedAccount,
         snapshot: UsageSnapshot?,
@@ -201,6 +211,9 @@ public enum UsageAnalytics {
             capacityWindows = supportedWindows.filter {
                 $0.identifier == "five_hour" || $0.identifier == "seven_day"
             }
+        } else if snapshot.source == .antigravity {
+            // The optional third-party pool is independent of Gemini availability.
+            capacityWindows = supportedWindows.filter { $0.identifier.hasPrefix("gemini-") }
         } else {
             capacityWindows = supportedWindows
         }
@@ -254,11 +267,18 @@ public enum UsageAnalytics {
         for snapshot: UsageSnapshot,
         accountKind: AccountKind
     ) -> [QuotaWindow] {
-        let windows = snapshot.quotaWindows.value ?? []
-        guard snapshot.source == .chatGPTAppServer else { return windows }
-        return windows.filter {
-            ChatGPTQuotaWindowPolicy.isSupportedWindow($0, accountKind: accountKind)
+        (snapshot.quotaWindows.value ?? []).filter {
+            isSupportedWindow($0, source: snapshot.source, accountKind: accountKind)
         }
+    }
+
+    private static func isSupportedWindow(
+        _ window: QuotaWindow,
+        source: UsageSource,
+        accountKind: AccountKind
+    ) -> Bool {
+        source != .chatGPTAppServer
+            || ChatGPTQuotaWindowPolicy.isSupportedWindow(window, accountKind: accountKind)
     }
 
     /// Returns current windows whose reset clock has not started. These belong in today's
@@ -299,36 +319,36 @@ public enum UsageAnalytics {
         in interval: DateInterval
     ) -> [ResetEvent] {
         let accountsByID = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
-        let snapshotsByAccount = Dictionary(grouping: snapshots, by: \.accountID)
-        let quotaReadingsByAccount = snapshotsByAccount.mapValues { accountSnapshots in
-            accountSnapshots
-                .filter { $0.source == .manual || $0.quotaWindows.value != nil }
-                .sorted { $0.capturedAt < $1.capturedAt }
+        // An out-of-range reading can still move or remove a reset. Index all authoritative
+        // readings by capture time, but avoid sorting and copying entire usage histories.
+        let indicesByAccount = Dictionary(grouping: snapshots.indices) { snapshots[$0].accountID }
+        let orderedIndices = indicesByAccount.mapValues { indices in
+            indices.sorted { snapshots[$0].capturedAt < snapshots[$1].capturedAt }
         }
-        let allowanceReadingsByAccount = snapshotsByAccount.mapValues { accountSnapshots in
-            accountSnapshots
-                .filter { $0.allowance.value != nil }
-                .sorted { $0.capturedAt < $1.capturedAt }
+        let quotaReadingsByAccount = orderedIndices.mapValues { indices in
+            indices.filter { snapshots[$0].source == .manual || snapshots[$0].quotaWindows.value != nil }
+        }
+        let allowanceReadingsByAccount = orderedIndices.mapValues { indices in
+            indices.filter { snapshots[$0].allowance.value != nil }
         }
         var eventsByID: [String: ResetEvent] = [:]
 
         for snapshot in snapshots {
             guard let account = accountsByID[snapshot.accountID] else { continue }
             let rawQuotaWindows = snapshot.quotaWindows.value ?? []
-            let quotaWindows = supportedQuotaWindows(
-                for: snapshot,
-                accountKind: account.kind
-            )
-            for window in quotaWindows {
-                guard !isClearlyUninitializedChatGPTWindow(window, in: snapshot) else { continue }
+            for window in rawQuotaWindows {
                 guard let resetsAt = window.resetsAt, interval.containsHalfOpen(resetsAt) else { continue }
-                guard !isSuperseded(
-                    snapshot: snapshot,
-                    windowIdentifier: window.identifier,
-                    resetsAt: resetsAt,
-                    authoritativeSnapshots: quotaReadingsByAccount[snapshot.accountID] ?? []
-                ) else {
+                guard !isClearlyUninitializedChatGPTWindow(window, in: snapshot) else { continue }
+                guard isSupportedWindow(window, source: snapshot.source, accountKind: account.kind) else {
                     continue
+                }
+                if let newest = newestSnapshot(
+                    before: resetsAt,
+                    among: quotaReadingsByAccount[snapshot.accountID] ?? [],
+                    in: snapshots
+                ), newest.capturedAt > snapshot.capturedAt {
+                    let revised = newest.quotaWindows.value?.first { $0.identifier == window.identifier }
+                    if revised?.resetsAt != resetsAt { continue }
                 }
                 let event = ResetEvent(
                     account: account,
@@ -352,13 +372,15 @@ public enum UsageAnalytics {
                 rawQuotaWindows.isEmpty,
                 let allowance = snapshot.allowance.value,
                 let resetsAt = snapshot.resetAt.value,
-                interval.containsHalfOpen(resetsAt),
-                !isSupersededAllowanceReset(
-                    snapshot: snapshot,
-                    resetsAt: resetsAt,
-                    authoritativeSnapshots: allowanceReadingsByAccount[snapshot.accountID] ?? []
-                )
+                interval.containsHalfOpen(resetsAt)
             {
+                if let newest = newestSnapshot(
+                    before: resetsAt,
+                    among: allowanceReadingsByAccount[snapshot.accountID] ?? [],
+                    in: snapshots
+                ), newest.capturedAt > snapshot.capturedAt, newest.resetAt.value != resetsAt {
+                    continue
+                }
                 let event = ResetEvent(
                     account: account,
                     windowIdentifier: "allowance",
@@ -414,22 +436,6 @@ public enum UsageAnalytics {
         return total.isFinite ? total : nil
     }
 
-    private static func isSuperseded(
-        snapshot: UsageSnapshot,
-        windowIdentifier: String,
-        resetsAt: Date,
-        authoritativeSnapshots: [UsageSnapshot]
-    ) -> Bool {
-        guard
-            let newestReading = newestSnapshot(before: resetsAt, in: authoritativeSnapshots),
-            newestReading.capturedAt > snapshot.capturedAt
-        else {
-            return false
-        }
-        let windows = newestReading.quotaWindows.value ?? []
-        return windows.first(where: { $0.identifier == windowIdentifier })?.resetsAt != resetsAt
-    }
-
     /// Normalizes the explicit activation state and the exact sliding-placeholder signature from
     /// older saved Codex readings without treating the moving timestamp as a scheduled reset.
     public static func effectiveActivation(
@@ -465,36 +471,23 @@ public enum UsageAnalytics {
         return abs(resetsAt.timeIntervalSince(expectedReset)) <= uninitializedResetTolerance
     }
 
-    private static func isSupersededAllowanceReset(
-        snapshot: UsageSnapshot,
-        resetsAt: Date,
-        authoritativeSnapshots: [UsageSnapshot]
-    ) -> Bool {
-        guard
-            let newestReading = newestSnapshot(before: resetsAt, in: authoritativeSnapshots),
-            newestReading.capturedAt > snapshot.capturedAt
-        else {
-            return false
-        }
-        return newestReading.resetAt.value != resetsAt
-    }
-
     private static func newestSnapshot(
         before date: Date,
+        among orderedIndices: [Int],
         in snapshots: [UsageSnapshot]
     ) -> UsageSnapshot? {
         var lowerBound = 0
-        var upperBound = snapshots.count
+        var upperBound = orderedIndices.count
         while lowerBound < upperBound {
             let midpoint = lowerBound + (upperBound - lowerBound) / 2
-            if snapshots[midpoint].capturedAt < date {
+            if snapshots[orderedIndices[midpoint]].capturedAt < date {
                 lowerBound = midpoint + 1
             } else {
                 upperBound = midpoint
             }
         }
         guard lowerBound > 0 else { return nil }
-        return snapshots[lowerBound - 1]
+        return snapshots[orderedIndices[lowerBound - 1]]
     }
 }
 

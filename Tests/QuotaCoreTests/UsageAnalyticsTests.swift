@@ -447,6 +447,38 @@ final class UsageAnalyticsTests: XCTestCase {
         XCTAssertEqual(events.map(\.resetsAt), [revisedReset])
     }
 
+    func testOutOfOrderReadingsMoveWindowAndAllowanceResetsOutsidePlanner() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let end = start.addingTimeInterval(7_200)
+        let windowAccount = try makeAccount(name: "Window", kind: .chatGPTPro)
+        let allowanceAccount = try makeAccount(name: "Allowance", kind: .claudeMax)
+
+        func readings(at date: Date, reset: Date) throws -> [UsageSnapshot] {
+            [
+                try makeManualSnapshot(
+                    accountID: windowAccount.id, capturedAt: date, usedPercent: 10, resetAt: reset
+                ),
+                UsageSnapshot.manual(
+                    accountID: allowanceAccount.id,
+                    allowance: try Allowance(used: 10, limit: 100, unit: .percent),
+                    resetAt: reset,
+                    capturedAt: date
+                )
+            ]
+        }
+
+        let original = try readings(at: start, reset: start.addingTimeInterval(3_600))
+        let revised = try readings(at: start.addingTimeInterval(60), reset: end)
+        let interval = DateInterval(start: start, end: end)
+        let accounts = [windowAccount, allowanceAccount]
+        XCTAssertEqual(
+            UsageAnalytics.resetEvents(accounts: accounts, snapshots: original, in: interval).count, 2
+        )
+        XCTAssertTrue(
+            UsageAnalytics.resetEvents(accounts: accounts, snapshots: revised + original, in: interval).isEmpty
+        )
+    }
+
     func testElapsedResetRemainsInHistoryAfterNextWindowIsRecorded() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!

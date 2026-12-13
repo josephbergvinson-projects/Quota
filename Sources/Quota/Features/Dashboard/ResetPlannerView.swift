@@ -21,12 +21,7 @@ struct ResetPlannerView: View {
 
     private var events: [ResetEvent] {
         guard let resetInterval else { return [] }
-        return UsageAnalytics.resetEvents(
-            accounts: model.accounts,
-            snapshots: model.state.snapshots,
-            in: resetInterval
-        )
-        .filter { $0.resetsAt >= model.now }
+        return model.upcomingResets(in: resetInterval)
     }
 
     private var availableNowWindows: [AvailableQuotaWindow] {
@@ -68,12 +63,13 @@ struct ResetPlannerView: View {
     }
 
     private var resetCalendar: some View {
-        ScrollView(.horizontal, showsIndicators: true) {
+        let upcoming = events
+        return ScrollView(.horizontal, showsIndicators: true) {
             HStack(alignment: .top, spacing: 9) {
                 ForEach(days, id: \.self) { day in
                     ResetDayColumn(
                         day: day,
-                        events: events.filter { calendar.isDate($0.resetsAt, inSameDayAs: day) },
+                        events: upcoming.filter { calendar.isDate($0.resetsAt, inSameDayAs: day) },
                         availableWindows: calendar.isDate(day, inSameDayAs: model.now)
                             ? availableNowWindows
                             : [],
@@ -287,7 +283,9 @@ private struct ResetEventCard: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(capacityStatus.color)
             .help(capacityStatus.label)
-            Text("Updated \(event.capturedAt.formatted(.relative(presentation: .named)))")
+            Text(event.source == .manual
+                ? "Recorded \(event.capturedAt.formatted(.relative(presentation: .named)))"
+                : "Updated \(event.capturedAt.formatted(.relative(presentation: .named)))")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)

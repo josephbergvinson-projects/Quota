@@ -18,13 +18,13 @@ public struct ManagedAccountIdentityAssessment: Equatable, Sendable {
 }
 
 public extension UsageAnalytics {
-    /// Assesses whether managed subscription rows can safely participate in rotation advice.
+    /// Assesses whether signed-in subscription rows can safely participate in rotation advice.
     /// API organizations are excluded because they do not represent browser-authenticated seats.
     static func managedAccountIdentityAssessment(
         accounts: [ConnectedAccount],
         identityKeys: [UUID: String]
     ) -> ManagedAccountIdentityAssessment {
-        let managedAccounts = accounts.filter(\.kind.isManagedSubscription)
+        let managedAccounts = accounts.filter(\.kind.reportsIdentity)
         var normalizedKeys: [UUID: String] = [:]
         var unverifiedAccountIDs: Set<UUID> = []
 

@@ -67,7 +67,20 @@ private struct ProviderIdentityPresentation: Equatable {
 
 @MainActor
 final class AppModel: ObservableObject {
-    @Published private(set) var state = PersistentState()
+    @Published private var state = PersistentState() {
+        didSet {
+            latestSnapshots = state.latestSnapshotsByAccount
+            cachedBreakdowns.removeAll()
+            cachedResets = nil
+        }
+    }
+    private(set) var latestSnapshots: [UUID: UsageSnapshot] = [:]
+    private struct BreakdownKey: Hashable {
+        let accountID: UUID?
+        let range: UsageHistoryRange
+    }
+    private var cachedBreakdowns: [BreakdownKey: DashboardTokenBreakdown] = [:]
+    private var cachedResets: (interval: DateInterval, events: [ResetEvent])?
     @Published private(set) var isLoaded = false
     @Published var selection: AppRoute? = .overview
     @Published var refreshStates: [UUID: AccountRefreshState] = [:]
@@ -93,6 +106,12 @@ final class AppModel: ObservableObject {
     private var providerIdentities: [UUID: ProviderIdentityPresentation] = [:]
     private var accountIDsPendingRemoval: Set<UUID> = []
     private var didStart = false
+
+    private static let utcCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
 
     private static let refreshIntervalDefaultsKey = "automaticRefreshInterval"
 
@@ -155,8 +174,31 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var latestSnapshots: [UUID: UsageSnapshot] {
-        state.latestSnapshotsByAccount
+    // Chart ranges follow UTC days. The planner uses the Mac's calendar and filters
+    // elapsed events on each clock tick, even while its underlying readings are cached.
+    func tokenBreakdown(for account: ConnectedAccount? = nil, range: UsageHistoryRange) -> DashboardTokenBreakdown {
+        let key = BreakdownKey(accountID: account?.id, range: range)
+        if let cached = cachedBreakdowns[key], now < cached.interval.end,
+           Self.utcCalendar.isDate(now, inSameDayAs: cached.interval.end.addingTimeInterval(-1)) {
+            return cached
+        }
+        let breakdown = UsageAnalytics.tokenBreakdown(
+            accounts: account.map { [$0] } ?? accounts,
+            snapshots: state.snapshots,
+            now: now,
+            dayCount: range.dayCount
+        )
+        cachedBreakdowns[key] = breakdown
+        return breakdown
+    }
+
+    func upcomingResets(in interval: DateInterval) -> [ResetEvent] {
+        if cachedResets?.interval != interval {
+            cachedResets = (interval, UsageAnalytics.resetEvents(
+                accounts: accounts, snapshots: state.snapshots, in: interval
+            ))
+        }
+        return cachedResets?.events.filter { $0.resetsAt >= now } ?? []
     }
 
     var dashboardSummary: DashboardSummary {
@@ -173,6 +215,9 @@ final class AppModel: ObservableObject {
                 $0.remainingFraction != nil
                     && !$0.isStale
                     && identityWarnings[$0.account.id] == nil
+                    && $0.account.kind.canRefresh
+                    && !didFailRefresh($0.account.id)
+                    && ($0.account.kind != .antigravity || providerIdentities[$0.account.id] != nil)
             }
             .sorted { left, right in
                 guard
@@ -189,6 +234,11 @@ final class AppModel: ObservableObject {
                 return leftRemaining > rightRemaining
             }
             .first
+    }
+
+    private func didFailRefresh(_ accountID: UUID) -> Bool {
+        if case .failed = refreshStates[accountID] { return true }
+        return false
     }
 
     var isRefreshing: Bool {
@@ -229,6 +279,16 @@ final class AppModel: ObservableObject {
         scheduleAutomaticRefresh()
     }
 
+    func connectAntigravity(_ account: ConnectedAccount) async throws {
+        guard let repository, let refreshService else { throw AccountRemovalError.providerUnavailable }
+        let result = try await refreshService.refresh(account: account)
+        state = try await repository.addAntigravity(account: account, reading: result)
+        updateProviderIdentity(from: result, accountID: account.id)
+        updateIdentityWarnings()
+        refreshStates[account.id] = .refreshed(result.snapshot.capturedAt)
+        selection = .account(account.id)
+    }
+
     @discardableResult
     func addAccount(
         _ account: ConnectedAccount,
@@ -254,7 +314,7 @@ final class AppModel: ObservableObject {
                 Task { [weak self] in
                     await self?.connectClaude(accountID: account.id)
                 }
-            } else {
+            } else if account.kind.canRefresh {
                 await refresh(accountID: account.id)
             }
             return true
@@ -289,7 +349,7 @@ final class AppModel: ObservableObject {
                 account: account,
                 replacementCredential: replacementCredential
             )
-            if account.kind.isManagedSubscription {
+            if account.kind.reportsIdentity {
                 updateIdentityWarnings()
             }
             return true
@@ -358,7 +418,7 @@ final class AppModel: ObservableObject {
 
             failureContext = account.kind.requiresCredential
                 ? "Quota could not remove the saved Admin API key or update local account data."
-                : "Quota could not update local account data after cleaning up the managed profile."
+                : "Quota could not update local account data."
             let removal = try await repository.remove(accountID: account.id)
             state = removal.state
             refreshStates[account.id] = nil
@@ -399,96 +459,108 @@ final class AppModel: ObservableObject {
         }
     }
 
+    var hasRefreshableAccounts: Bool { state.accounts.contains { $0.kind.canRefresh } }
+
     func refreshAll() async {
-        guard let refreshService, let repository else { return }
         guard !isRefreshing else { return }
-        let refreshableAccounts = accounts.filter { account in
-            !accountIDsPendingRemoval.contains(account.id)
-                && connectionStates[account.id]?.isInProgress != true
-        }
-        guard !refreshableAccounts.isEmpty else { return }
+        await refresh(accounts)
+    }
 
-        for account in refreshableAccounts {
-            refreshStates[account.id] = .refreshing
-            refreshWarnings[account.id] = nil
-        }
+    func refresh(accountID: UUID) async {
+        guard let account = account(withID: accountID) else { return }
+        await refresh([account])
+    }
 
-        await withTaskGroup(of: (ConnectedAccount, Result<ProviderFetchResult, Error>).self) { group in
-            for account in refreshableAccounts {
+    private enum RefreshEvent {
+        case fetched(UUID, Result<ProviderFetchResult, Error>)
+        case flush
+    }
+
+    private func refresh(_ candidates: [ConnectedAccount]) async {
+        guard let refreshService, let repository else { return }
+        let pendingAccounts = candidates.filter {
+            $0.kind.canRefresh && !accountIDsPendingRemoval.contains($0.id)
+                && connectionStates[$0.id]?.isInProgress != true
+                && refreshStates[$0.id] != .refreshing
+        }
+        guard !pendingAccounts.isEmpty else { return }
+
+        await withTaskGroup(of: RefreshEvent.self) { group in
+            for account in pendingAccounts {
+                refreshStates[account.id] = .refreshing
+                refreshWarnings[account.id] = nil
+                if account.kind == .antigravity {
+                    providerIdentities[account.id] = nil
+                    identityWarnings[account.id] = nil
+                }
                 group.addTask {
                     do {
                         let result = try await refreshService.refresh(account: account)
-                        return (account, .success(result))
+                        return .fetched(account.id, .success(result))
                     } catch {
-                        return (account, .failure(error))
+                        return .fetched(account.id, .failure(error))
                     }
                 }
             }
 
-            for await (account, result) in group {
-                guard canAcceptRefreshResult(for: account.id) else { continue }
-                switch result {
-                case let .success(fetchResult):
-                    do {
-                        let refreshedState = try await repository.record(
-                            snapshot: fetchResult.snapshot,
-                            resolvedAccountKind: fetchResult.resolvedAccountKind
-                        )
-                        guard canAcceptRefreshResult(for: account.id) else { continue }
-                        state = refreshedState
-                        refreshStates[account.id] = .refreshed(fetchResult.snapshot.capturedAt)
-                        if account.kind.isManagedSubscription {
-                            connectionStates[account.id] = .connected
-                            updateProviderIdentity(from: fetchResult, accountID: account.id)
-                            updateIdentityWarnings()
+            // Coalesce nearby results without waiting for a slow or timed-out provider.
+            var pending: [UUID: ProviderFetchResult] = [:]
+            var remaining = pendingAccounts.count
+            for await event in group {
+                if case let .fetched(id, result) = event {
+                    remaining -= 1
+                    if canAcceptRefreshResult(for: id) {
+                        switch result {
+                        case let .success(value):
+                            pending[id] = value
+                            if pending.count == 1 && remaining > 0 {
+                                group.addTask {
+                                    try? await Task.sleep(for: .milliseconds(350))
+                                    return .flush
+                                }
+                            }
+                        case let .failure(error):
+                            refreshStates[id] = .failed(error.localizedDescription)
                         }
-                        refreshWarnings[account.id] = fetchResult.warnings.first
-                    } catch {
-                        guard canAcceptRefreshResult(for: account.id) else { continue }
-                        refreshStates[account.id] = .failed(error.localizedDescription)
                     }
-                case let .failure(error):
-                    guard canAcceptRefreshResult(for: account.id) else { continue }
-                    refreshStates[account.id] = .failed(error.localizedDescription)
+                    if remaining > 0 { continue }
+                    group.cancelAll()
+                }
+                let results = pending.filter { canAcceptRefreshResult(for: $0.key) }
+                pending.removeAll()
+                guard !results.isEmpty else { continue }
+                do {
+                    let batch = try await repository.recordRefreshes(results)
+                    state = batch.state
+                    for (id, result) in results where canAcceptRefreshResult(for: id) {
+                        if let error = batch.failures[id] {
+                            refreshStates[id] = .failed(error.localizedDescription)
+                            continue
+                        }
+                        guard let account = account(withID: id), let latest = latestSnapshots[id] else { continue }
+                        refreshStates[id] = .refreshed(latest.capturedAt)
+                        guard latest.id == result.snapshot.id else { continue }
+                        if account.kind.isManagedSubscription { connectionStates[id] = .connected }
+                        if account.kind.reportsIdentity { updateProviderIdentity(from: result, accountID: id) }
+                        refreshWarnings[id] = result.warnings.first
+                    }
+                    updateIdentityWarnings()
+                } catch {
+                    for id in results.keys where canAcceptRefreshResult(for: id) {
+                        refreshStates[id] = .failed(error.localizedDescription)
+                    }
                 }
             }
         }
     }
 
-    func refresh(accountID: UUID) async {
-        guard
-            let account = state.accounts.first(where: { $0.id == accountID }),
-            let refreshService,
-            let repository,
-            !accountIDsPendingRemoval.contains(accountID),
-            refreshStates[accountID] != .refreshing,
-            connectionStates[accountID]?.isInProgress != true
-        else {
-            return
-        }
-
-        refreshStates[account.id] = .refreshing
-        refreshWarnings[account.id] = nil
-        do {
-            let result = try await refreshService.refresh(account: account)
-            guard canAcceptRefreshResult(for: account.id) else { return }
-            let refreshedState = try await repository.record(
-                snapshot: result.snapshot,
-                resolvedAccountKind: result.resolvedAccountKind
-            )
-            guard canAcceptRefreshResult(for: account.id) else { return }
-            state = refreshedState
-            refreshStates[account.id] = .refreshed(result.snapshot.capturedAt)
-            if account.kind.isManagedSubscription {
-                connectionStates[account.id] = .connected
-                updateProviderIdentity(from: result, accountID: account.id)
-                updateIdentityWarnings()
-            }
-            refreshWarnings[account.id] = result.warnings.first
-        } catch {
-            guard canAcceptRefreshResult(for: account.id) else { return }
-            refreshStates[account.id] = .failed(error.localizedDescription)
-        }
+    func recordGoogleUsage(_ snapshot: UsageSnapshot) async throws {
+        guard let repository, canAcceptRefreshResult(for: snapshot.accountID),
+              let kind = account(withID: snapshot.accountID)?.kind,
+              kind.provider == .google, !kind.canRefresh, snapshot.source == .manual
+        else { throw QuotaRepositoryError.accountNotFound }
+        state = try await repository.record(snapshot: snapshot)
+        now = Date()
     }
 
     func connectChatGPT(accountID: UUID) async {
@@ -736,6 +808,14 @@ final class AppModel: ObservableObject {
     }
 
     private func updateIdentityWarnings() {
+        func serviceName(for account: ConnectedAccount) -> String {
+            switch account.kind.provider {
+            case .google: "Antigravity"
+            case .openAI: "ChatGPT"
+            case .anthropic: "Claude"
+            }
+        }
+
         var warnings: [UUID: String] = [:]
         let identityKeys = providerIdentities.compactMapValues(\.identityKey)
         let assessment = UsageAnalytics.managedAccountIdentityAssessment(
@@ -746,7 +826,10 @@ final class AppModel: ObservableObject {
 
         for accountID in assessment.unverifiedAccountIDs {
             guard let account = accountsByID[accountID] else { continue }
-            let serviceName = account.kind.isClaudeSubscription ? "Claude" : "ChatGPT"
+            // Antigravity verifies the CLI identity on every read and reports a specific
+            // connection failure if it cannot. Avoid a duplicate managed-profile warning.
+            if account.kind == .antigravity { continue }
+            let serviceName = serviceName(for: account)
             warnings[accountID] = "Quota could not verify which \(serviceName) subscription this session belongs to. Refresh or reconnect it before relying on rotation advice."
         }
 
@@ -757,7 +840,7 @@ final class AppModel: ObservableObject {
                 .sorted()
                 .joined(separator: ", ")
             if !otherNames.isEmpty {
-                let serviceName = account.kind.isClaudeSubscription ? "Claude" : "ChatGPT"
+                let serviceName = serviceName(for: account)
                 warnings[accountID] = "This \(serviceName) identity is also connected as \(otherNames). Sign each Quota account into a different subscription before relying on rotation advice."
             }
         }

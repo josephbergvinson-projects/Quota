@@ -26,6 +26,7 @@ public actor LocalDataStore {
     public nonisolated let directoryURL: URL
     private let stateFileURL: URL
     private let fileManager: FileManager
+    private var savedHistory: EncodedHistory?
 
     public init(directoryURL: URL? = nil, fileManager: FileManager = .default) throws {
         let resolvedDirectory = try directoryURL ?? Self.defaultDirectoryURL(fileManager: fileManager)
@@ -35,23 +36,24 @@ public actor LocalDataStore {
     }
 
     public func load() throws -> PersistentState {
+        savedHistory = nil
         guard fileManager.fileExists(atPath: stateFileURL.path) else {
             return PersistentState()
         }
 
-        let storedData = try Data(contentsOf: stateFileURL)
-        let migration = try Self.migratingStateIfNeeded(from: storedData)
+        let storedData = try Data(contentsOf: stateFileURL, options: .mappedIfSafe)
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let container = try decoder.singleValueContainer()
-            return Date(timeIntervalSinceReferenceDate: try container.decode(Double.self))
-        }
-        let state = try decoder.decode(PersistentState.self, from: migration.data)
-        try validate(state)
-        if migration.didMigrate {
+        switch try decoder.decode(StoredState.self, from: storedData) {
+        case let .current(state):
+            try validate(state)
+            return state
+        case .schemaOne:
+            let migrated = try Self.migratingSchemaOne(from: storedData)
+            let state = try decoder.decode(PersistentState.self, from: migrated)
+            // save validates the entire migration before replacing the original file.
             try save(state)
+            return state
         }
-        return state
     }
 
     public func save(_ state: PersistentState) throws {
@@ -59,13 +61,15 @@ public actor LocalDataStore {
         try ensureDirectoryExists()
 
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .custom { date, encoder in
-            var container = encoder.singleValueContainer()
-            try container.encode(date.timeIntervalSinceReferenceDate)
-        }
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(state)
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let history = try EncodedHistory(state.snapshots, encoder: encoder, reusing: savedHistory)
+        let data = try history.document(
+            accounts: state.accounts,
+            schemaVersion: state.schemaVersion,
+            encoder: encoder
+        )
         try data.write(to: stateFileURL, options: .atomic)
+        savedHistory = history
     }
 
     private static func defaultDirectoryURL(fileManager: FileManager) throws -> URL {
@@ -78,31 +82,18 @@ public actor LocalDataStore {
         return applicationSupport.appendingPathComponent("Quota", isDirectory: true)
     }
 
-    private static func migratingStateIfNeeded(from data: Data) throws -> StateMigrationResult {
+    private static func migratingSchemaOne(from data: Data) throws -> Data {
         guard
             var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let schemaVersion = root["schemaVersion"] as? Int
+            var accounts = root["accounts"] as? [[String: Any]]
         else {
-            return StateMigrationResult(data: data, didMigrate: false)
-        }
-
-        guard schemaVersion <= PersistentState.currentSchemaVersion else {
-            throw LocalDataStoreError.unsupportedSchema(
-                found: schemaVersion,
-                supported: PersistentState.currentSchemaVersion
-            )
-        }
-        guard schemaVersion < PersistentState.currentSchemaVersion else {
-            return StateMigrationResult(data: data, didMigrate: false)
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid schema 1 accounts."))
         }
 
         // Schema 1 labeled every ChatGPT subscription `chatGPTPro` and called its single Claude
         // choice `claudeMax`, even though neither old label established the actual tier. Preserve
         // that uncertainty until the provider reports an authoritative plan. Retired Anthropic API
         // records are intentionally retained because schema 2 restores that provider.
-        guard schemaVersion == 1, var accounts = root["accounts"] as? [[String: Any]] else {
-            return StateMigrationResult(data: data, didMigrate: false)
-        }
         for index in accounts.indices {
             switch accounts[index]["kind"] as? String {
             case "chatGPTPro":
@@ -137,10 +128,7 @@ public actor LocalDataStore {
             }
         }
         root["schemaVersion"] = PersistentState.currentSchemaVersion
-        return StateMigrationResult(
-            data: try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys]),
-            didMigrate: true
-        )
+        return try JSONSerialization.data(withJSONObject: root)
     }
 
     private func ensureDirectoryExists() throws {
@@ -177,65 +165,69 @@ public actor LocalDataStore {
             guard snapshot.source.isCompatible(with: account.kind) else {
                 throw LocalDataStoreError.invalidSnapshot
             }
-            guard
-                snapshot.capturedAt.timeIntervalSinceReferenceDate.isFinite,
-                isValidNonnegative(snapshot.totalTokens),
-                isValidNonnegative(snapshot.inputTokens),
-                isValidNonnegative(snapshot.cachedInputTokens),
-                isValidNonnegative(snapshot.outputTokens),
-                isValidNonnegative(snapshot.requests),
-                snapshot.costUSD.value.map({ $0.isFinite && $0 >= 0 }) ?? true,
-                snapshot.resetAt.value.map({ $0.timeIntervalSinceReferenceDate.isFinite }) ?? true
-            else {
+            try Self.validateMetrics(snapshot)
+        }
+    }
+
+    static func validateMetrics(_ snapshot: UsageSnapshot) throws {
+        guard
+            snapshot.capturedAt.timeIntervalSinceReferenceDate.isFinite,
+            isValidNonnegative(snapshot.totalTokens),
+            isValidNonnegative(snapshot.inputTokens),
+            isValidNonnegative(snapshot.cachedInputTokens),
+            isValidNonnegative(snapshot.outputTokens),
+            isValidNonnegative(snapshot.requests),
+            snapshot.costUSD.value.map({ $0.isFinite && $0 >= 0 }) ?? true,
+            snapshot.resetAt.value.map({ $0.timeIntervalSinceReferenceDate.isFinite }) ?? true
+        else {
+            throw LocalDataStoreError.invalidSnapshot
+        }
+        if let allowance = snapshot.allowance.value {
+            _ = try allowance.validated()
+        }
+        if let reportingPeriod = snapshot.reportingPeriod {
+            _ = try reportingPeriod.validated()
+        }
+        if let quotaWindows = snapshot.quotaWindows.value {
+            _ = try quotaWindows.map { try $0.validated() }
+        }
+        if let bankedResetCredits = snapshot.bankedResetCredits.value {
+            _ = try bankedResetCredits.validated()
+        }
+        if let models = snapshot.modelUsage.value {
+            guard models.allSatisfy({ usage in
+                !usage.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && usage.inputTokens >= 0
+                    && usage.cachedInputTokens >= 0
+                    && usage.outputTokens >= 0
+                    && (usage.requests.map { $0 >= 0 } ?? true)
+                    && hasNonoverflowingSum([usage.inputTokens, usage.outputTokens])
+            }) else {
                 throw LocalDataStoreError.invalidSnapshot
             }
-            if let allowance = snapshot.allowance.value {
-                _ = try allowance.validated()
-            }
-            if let reportingPeriod = snapshot.reportingPeriod {
-                _ = try reportingPeriod.validated()
-            }
-            if let quotaWindows = snapshot.quotaWindows.value {
-                _ = try quotaWindows.map { try $0.validated() }
-            }
-            if let bankedResetCredits = snapshot.bankedResetCredits.value {
-                _ = try bankedResetCredits.validated()
-            }
-            if let models = snapshot.modelUsage.value {
-                guard models.allSatisfy({ usage in
-                    !usage.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        && usage.inputTokens >= 0
-                        && usage.cachedInputTokens >= 0
-                        && usage.outputTokens >= 0
-                        && (usage.requests.map { $0 >= 0 } ?? true)
-                        && hasNonoverflowingSum([usage.inputTokens, usage.outputTokens])
-                }) else {
-                    throw LocalDataStoreError.invalidSnapshot
-                }
-            }
-            if let dailyUsage = snapshot.dailyUsage.value {
-                guard dailyUsage.allSatisfy({ point in
-                    point.date.timeIntervalSinceReferenceDate.isFinite
-                        && point.inputTokens >= 0
-                        && point.cachedInputTokens >= 0
-                        && point.outputTokens >= 0
-                        && point.unattributedTokens >= 0
-                        && (point.requests.map { $0 >= 0 } ?? true)
-                        && point.costUSD.isFinite
-                        && point.costUSD >= 0
-                        && hasNonoverflowingSum([
-                            point.inputTokens,
-                            point.outputTokens,
-                            point.unattributedTokens
-                        ])
-                }) else {
-                    throw LocalDataStoreError.invalidSnapshot
-                }
+        }
+        if let dailyUsage = snapshot.dailyUsage.value {
+            guard dailyUsage.allSatisfy({ point in
+                point.date.timeIntervalSinceReferenceDate.isFinite
+                    && point.inputTokens >= 0
+                    && point.cachedInputTokens >= 0
+                    && point.outputTokens >= 0
+                    && point.unattributedTokens >= 0
+                    && (point.requests.map { $0 >= 0 } ?? true)
+                    && point.costUSD.isFinite
+                    && point.costUSD >= 0
+                    && hasNonoverflowingSum([
+                        point.inputTokens,
+                        point.outputTokens,
+                        point.unattributedTokens
+                    ])
+            }) else {
+                throw LocalDataStoreError.invalidSnapshot
             }
         }
     }
 
-    private func isValidNonnegative(_ metric: Metric<Int>) -> Bool {
+    private static func isValidNonnegative(_ metric: Metric<Int>) -> Bool {
         metric.value.map { $0 >= 0 } ?? true
     }
 
@@ -256,7 +248,7 @@ public actor LocalDataStore {
         }
     }
 
-    private func hasNonoverflowingSum(_ values: [Int]) -> Bool {
+    private static func hasNonoverflowingSum(_ values: [Int]) -> Bool {
         var total = 0
         for value in values {
             guard value >= 0 else { return false }
@@ -268,7 +260,61 @@ public actor LocalDataStore {
     }
 }
 
-private struct StateMigrationResult {
-    let data: Data
-    let didMigrate: Bool
+// Inspect the schema and decode current files in one pass. Only legacy files need a
+// second, mutable JSON representation for migration.
+private enum StoredState: Decodable {
+    case schemaOne
+    case current(PersistentState)
+
+    private enum CodingKeys: CodingKey { case schemaVersion }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try container.decode(Int.self, forKey: .schemaVersion)
+        switch version {
+        case PersistentState.currentSchemaVersion:
+            self = .current(try PersistentState(from: decoder))
+        case 1:
+            self = .schemaOne
+        default:
+            throw LocalDataStoreError.unsupportedSchema(found: version, supported: PersistentState.currentSchemaVersion)
+        }
+    }
+}
+
+// Each refresh changes only a few readings. Keep the previous successful save's JSON
+// and reuse a fragment only for an equal value at the same position, never on ID alone.
+private struct EncodedHistory {
+    let snapshots: [UsageSnapshot]
+    let fragments: [Data]
+
+    init(_ snapshots: [UsageSnapshot], encoder: JSONEncoder, reusing previous: EncodedHistory?) throws {
+        self.snapshots = snapshots
+        fragments = try snapshots.indices.map { index in
+            if let previous,
+               previous.snapshots.indices.contains(index),
+               previous.snapshots[index] == snapshots[index] {
+                return previous.fragments[index]
+            }
+            return try encoder.encode(snapshots[index])
+        }
+    }
+
+    // Preserve PersistentState's JSON schema and atomic replacement. JSONEncoder supplies
+    // all values, including escaping for account names and provider-supplied text.
+    func document(accounts: [ConnectedAccount], schemaVersion: Int, encoder: JSONEncoder) throws -> Data {
+        let accountData = try encoder.encode(accounts)
+        var data = Data(capacity: fragments.reduce(accountData.count + 64) { $0 + $1.count + 1 })
+        data.append(contentsOf: #"{"schemaVersion":"#.utf8)
+        data.append(try encoder.encode(schemaVersion))
+        data.append(contentsOf: #","accounts":"#.utf8)
+        data.append(accountData)
+        data.append(contentsOf: #","snapshots":["#.utf8)
+        for index in fragments.indices {
+            if index > 0 { data.append(contentsOf: ",".utf8) }
+            data.append(fragments[index])
+        }
+        data.append(contentsOf: "]}".utf8)
+        return data
+    }
 }

@@ -18,12 +18,20 @@ public struct PersistentState: Codable, Equatable, Sendable {
     }
 
     public var latestSnapshotsByAccount: [UUID: UsageSnapshot] {
-        Dictionary(
-            grouping: snapshots,
-            by: \.accountID
-        ).compactMapValues { accountSnapshots in
-            accountSnapshots.max { $0.capturedAt < $1.capturedAt }
+        latestSnapshotIndicesByAccount.mapValues { snapshots[$0] }
+    }
+
+    var latestSnapshotIndicesByAccount: [UUID: Int] {
+        // Keep one index per account instead of copying every reading into temporary arrays.
+        var latest: [UUID: Int] = [:]
+        for index in snapshots.indices {
+            let accountID = snapshots[index].accountID
+            if let previous = latest[accountID], snapshots[previous].capturedAt >= snapshots[index].capturedAt {
+                continue
+            }
+            latest[accountID] = index
         }
+        return latest
     }
 
     public func snapshots(for accountID: UUID) -> [UsageSnapshot] {

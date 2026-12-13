@@ -257,6 +257,7 @@ public struct BankedResetCredits: Codable, Equatable, Sendable {
 public enum UsageSource: String, Codable, Sendable {
     case manual
     case chatGPTAppServer
+    case antigravity
     case claudeCodeOAuth
     case openAIAdminAPI
     case anthropicAdminAPI
@@ -265,6 +266,8 @@ public enum UsageSource: String, Codable, Sendable {
         switch self {
         case .manual:
             nil
+        case .antigravity:
+            .antigravity
         case .chatGPTAppServer:
             .chatGPTAppServer
         case .claudeCodeOAuth:
@@ -277,7 +280,7 @@ public enum UsageSource: String, Codable, Sendable {
     }
 
     public func isCompatible(with accountKind: AccountKind) -> Bool {
-        dataSource.map { $0 == accountKind.dataSource } ?? true
+        dataSource.map { $0 == accountKind.dataSource } ?? (accountKind != .antigravity)
     }
 }
 
@@ -376,7 +379,8 @@ public struct UsageSnapshot: Codable, Equatable, Identifiable, Sendable {
         allowance: Allowance?,
         quotaWindows: [QuotaWindow] = [],
         resetAt: Date?,
-        capturedAt: Date
+        capturedAt: Date,
+        usageCredits: UsageCredits? = nil
     ) -> UsageSnapshot {
         let providerMetric = UnavailableMetric(
             reason: .notExposedByProvider,
@@ -392,6 +396,7 @@ public struct UsageSnapshot: Codable, Equatable, Identifiable, Sendable {
             quotaWindows: quotaWindows.isEmpty ? .unavailable(.notEntered) : .available(quotaWindows),
             resetAt: resetAt.map(Metric.available) ?? .unavailable(.notEntered),
             bankedResetCredits: .unavailable(providerMetric),
+            usageCredits: usageCredits.map(Metric.available),
             totalTokens: .unavailable(providerMetric),
             inputTokens: .unavailable(providerMetric),
             cachedInputTokens: .unavailable(providerMetric),

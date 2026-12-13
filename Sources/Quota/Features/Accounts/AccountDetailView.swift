@@ -5,6 +5,7 @@ struct AccountDetailView: View {
     @EnvironmentObject private var model: AppModel
     let account: ConnectedAccount
     @State private var isConfirmingRemoval = false
+    @State private var isRecordingUsage = false
     @State private var isShowingModelSpecificLimits = false
     @State private var isShowingClaudeCodeFallback = false
     @State private var claudeAuthorizationCode = ""
@@ -43,13 +44,15 @@ struct AccountDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 accountHeader
                 refreshFeedback
-                if account.kind.isManagedSubscription {
+                if account.kind.isSubscription {
                     subscriptionSection
                 }
                 capacitySection
                 metricGrid
-                historySection
-                modelBreakdown
+                if account.kind.provider != .google {
+                    historySection
+                    modelBreakdown
+                }
             }
             .padding(24)
         }
@@ -60,6 +63,10 @@ struct AccountDetailView: View {
                     chatGPTToolbarContent
                 } else if account.kind.isClaudeSubscription {
                     claudeToolbarContent
+                } else if !account.kind.canRefresh {
+                    Button { isRecordingUsage = true } label: {
+                        Label("Record Usage…", systemImage: "pencil")
+                    }
                 } else {
                     Button {
                         Task { await model.refresh(accountID: account.id) }
@@ -81,6 +88,10 @@ struct AccountDetailView: View {
                     Label("Account Actions", systemImage: "ellipsis.circle")
                 }
             }
+        }
+        .sheet(isPresented: $isRecordingUsage) {
+            GoogleUsageView(account: account)
+                .environmentObject(model)
         }
         .confirmationDialog(
             "Remove \(account.displayName)?",
@@ -255,12 +266,25 @@ struct AccountDetailView: View {
                     .font(.headline)
                 Spacer()
                 if let capturedAt = capacity.capturedAt {
-                    Text("Updated \(capturedAt.formatted(.relative(presentation: .named)))")
+                    Text(snapshot?.source == .manual
+                        ? "Recorded \(capturedAt.formatted(.relative(presentation: .named)))"
+                        : "Updated \(capturedAt.formatted(.relative(presentation: .named)))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
 
+            if !account.kind.canRefresh {
+                HStack {
+                    if account.kind == .googleAIUltraAgents {
+                        UltraAgentsLink()
+                    } else {
+                        GoogleUsageLink()
+                    }
+                    Spacer()
+                    Button("Record Usage…") { isRecordingUsage = true }
+                }
+            }
             if !supportedQuotaWindows.isEmpty {
                 quotaWindowRows(planQuotaWindows)
 
@@ -292,6 +316,12 @@ struct AccountDetailView: View {
                         title: "Additional allowance"
                     )
                 }
+            } else if !account.kind.canRefresh {
+                Text(account.kind == .googleAIUltraAgents
+                    ? "Record the monthly percentage remaining from a participating coding agent."
+                    : "Record the current and weekly percentages from Gemini to see remaining capacity.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             } else {
                 CapacityBar(capacity: capacity)
 
@@ -312,6 +342,19 @@ struct AccountDetailView: View {
                             ?? "Refresh this account. The provider may not report a remaining allowance."
                     )
                 }
+            }
+
+            if account.kind == .geminiApps || account.kind == .antigravity {
+                Divider()
+                HStack {
+                    GoogleCreditsLink()
+                    Spacer()
+                    if case let .balance(balance) = snapshot?.usageCredits?.value {
+                        Text("Last recorded · \(balance) credits")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.callout)
             }
 
             if account.kind.isClaudeSubscription {
@@ -467,10 +510,8 @@ struct AccountDetailView: View {
     @ViewBuilder
     private var historySection: some View {
         let selectedBreakdown = accountHistoryBreakdown(for: selectedHistoryRange)
-        let allBreakdown = selectedHistoryRange == .all
-            ? selectedBreakdown
-            : accountHistoryBreakdown(for: .all)
-        if !allBreakdown.dailyPoints.isEmpty {
+        if !selectedBreakdown.dailyPoints.isEmpty
+            || (selectedHistoryRange != .all && !accountHistoryBreakdown(for: .all).dailyPoints.isEmpty) {
             UsageHistoryChart(
                 points: selectedBreakdown.dailyPoints,
                 dateInterval: selectedBreakdown.interval,
@@ -511,12 +552,7 @@ struct AccountDetailView: View {
     private func accountHistoryBreakdown(
         for range: UsageHistoryRange
     ) -> DashboardTokenBreakdown {
-        UsageAnalytics.tokenBreakdown(
-            accounts: [account],
-            snapshots: model.state.snapshots,
-            now: model.now,
-            dayCount: range.dayCount
-        )
+        model.tokenBreakdown(for: account, range: range)
     }
 
     @ViewBuilder
@@ -584,6 +620,10 @@ struct AccountDetailView: View {
             "ChatGPT via local Codex service"
         case .claudePro, .claudeMax, .claudeSubscription:
             "Claude via local Claude Code"
+        case .antigravity:
+            "Antigravity CLI · Gemini capacity"
+        case .geminiApps, .googleAIUltraAgents:
+            "Manually recorded limits"
         case .openAIAPI:
             "Official OpenAI Admin API"
         case .anthropicAPI:
@@ -597,6 +637,8 @@ struct AccountDetailView: View {
             "Quota first asks Codex to sign out and deletes this isolated profile. It removes local history only after that cleanup succeeds, and it does not cancel your ChatGPT subscription."
         case .claudePro, .claudeMax, .claudeSubscription:
             "Quota first signs this isolated Claude Code profile out and deletes it. It removes local history only after that cleanup succeeds, and it does not cancel your Claude subscription or affect other profiles."
+        case .antigravity, .geminiApps, .googleAIUltraAgents:
+            "This removes the account and its local readings from Quota. Your Google sign-in and subscription stay active."
         case .openAIAPI, .anthropicAPI:
             "Quota first deletes this account's Admin API key from macOS Keychain, then removes its local history. If cleanup fails, the account stays so you can try again."
         }
