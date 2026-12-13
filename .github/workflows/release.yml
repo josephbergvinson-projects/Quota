@@ -121,15 +121,23 @@ jobs:
           CHECKSUM_PATH: ${{ steps.archive.outputs.checksum_path }}
         run: |
           notes=$(cat <<'EOF'
+          Quota tracks AI usage, remaining capacity and reset times across OpenAI, Anthropic and Google on macOS.
+
           ## Installation
 
-          Download `Quota-<version>-macOS-universal.zip`, expand it, and move `Quota.app` to your Applications folder. The app supports macOS 14 or later on Apple silicon and Intel Macs.
+          Download the **macOS universal ZIP** under Assets, expand it, and move `Quota.app` to Applications. The app runs on Apple silicon and Intel Macs with macOS 14 or later. The matching `.sha256` file lets you verify the download.
 
-          This build is ad-hoc signed rather than Developer ID signed or notarized. On first launch, Control-click Quota in Finder, choose **Open**, then confirm **Open**. If macOS still blocks it, use **System Settings → Privacy & Security → Open Anyway**. Do not disable Gatekeeper. You can verify the ZIP against the attached `.sha256` file.
+          The app is ad-hoc signed and lacks Apple notarization. If macOS blocks the first launch, verify the download and use **System Settings → Privacy & Security → Open Anyway** for Quota.
 
-          Connecting a ChatGPT Plus or Pro account requires a local Codex command supplied by the ChatGPT app, Codex app, or Codex CLI. Connecting a Claude Pro or Max account requires a current Anthropic-signed Claude Code installation. Subscription data reflects provider-reported usage surfaces, not every feature in ChatGPT or Claude. OpenAI and Anthropic API organization accounts instead use organization Admin API keys and do not expose consumer-subscription quotas.
+          ## Connect your accounts
 
-          Quota keeps account history on your Mac and stores credentials in macOS Keychain.
+          Choose **Add Account** for each service you use.
+
+          - **OpenAI** uses a local Codex client for ChatGPT Plus and Pro limits. API organizations connect with an Admin API key.
+          - **Anthropic** uses Claude Code for Claude Pro and Max limits. API organizations connect with an Anthropic Admin API key.
+          - **Google** uses the signed Antigravity CLI for automatic updates. Choose **Record Usage** for Gemini Apps, shared AI credits or the Ultra coding agent allowance.
+
+          History stays on your Mac. Quota stores organization keys in macOS Keychain and lets each local client manage sign-in. See the [setup and upgrade guide](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/README.md).
           EOF
           )
 

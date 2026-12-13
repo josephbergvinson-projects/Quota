@@ -20,7 +20,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("Automatic refresh includes Antigravity. Gemini Apps readings are recorded manually.")
+                Text("Connected accounts refresh on launch. Use Record Usage for Gemini Apps, Google AI credits and the Ultra coding agent allowance.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -34,10 +34,11 @@ struct SettingsView: View {
                     Text("macOS Keychain")
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("Managed sign-ins") {
+                LabeledContent("ChatGPT and Claude sign-ins") {
                     Text("Isolated provider profiles")
                         .foregroundStyle(.secondary)
                 }
+                LabeledContent("Antigravity sign-in", value: "Current CLI account")
                 LabeledContent("Telemetry") {
                     Text("None")
                         .foregroundStyle(.secondary)
@@ -63,7 +64,7 @@ struct SettingsView: View {
                     systemImage: "sun.max"
                 )
                 Label(
-                    "Antigravity uses the current Google sign-in in agy. Record Gemini Apps limits, AI credits and the Ultra coding agent allowance manually.",
+                    "Google Antigravity refreshes Gemini and Claude/GPT limits separately. Gemini Apps and Ultra coding agents have their own allowances.",
                     systemImage: "sparkle"
                 )
             }

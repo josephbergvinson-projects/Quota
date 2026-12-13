@@ -1,37 +1,89 @@
 # Quota
 
-Quota is a small, local-first macOS dashboard for monitoring ChatGPT, Claude, Google AI subscriptions, and OpenAI and Anthropic API organizations. It answers four practical questions: how much capacity is left, when it resets, which account to use next, and how usage has changed over time.
+**Track AI usage across OpenAI, Anthropic and Google on your Mac.** Quota shows how much capacity you have left, when limits reset and which account has the most room for your next task. You can also review token history, API costs and subscription billing details in one place.
 
-Quota is built with SwiftUI, AppKit, Charts, Security, and Foundation. It has no third-party runtime libraries. The dashboard is deliberately conservative: a provider value is either reported or visibly unavailable. Quota does not infer message counts, scrape private web endpoints, reuse browser cookies, or send billable probe requests.
+[Download Quota for macOS](https://github.com/josephbergvinson-projects/Quota/releases/latest) · [Connect an account](#connect-an-account) · [Build from source](#build-from-source)
 
-## Install
+## What you can track
 
-### Download the app
+| Provider | Choose in Add Account | How it updates | What you see |
+| --- | --- | --- | --- |
+| OpenAI | ChatGPT Plus or Pro | Automatic via Codex | Codex limits, resets, credits, banked resets and daily token activity |
+| OpenAI | OpenAI API organization | Automatic via Admin API key | Completions tokens and requests, usage by model and organization costs |
+| Anthropic | Claude Pro or Max | Automatic via Claude Code | Five-hour and weekly limits, model-specific limits, extra usage and spending cap when reported |
+| Anthropic | Anthropic API organization | Automatic via Admin API key | Message tokens, usage by model and reported costs excluding Priority Tier |
+| Google | Google Antigravity | Automatic via Antigravity CLI | Separate Gemini and Claude/GPT limits, remaining percentages and reset times |
+| Google | Google Gemini Apps | Paste or enter a reading | Current and weekly limits, reset times and optional Google AI credit balance |
+| Google | Google AI Ultra · Coding agents | Enter a reading from a participating agent | One shared monthly allowance and an optional reset time |
 
-The easiest option is the [latest GitHub Release](https://github.com/josephbergvinson-projects/Quota/releases/latest):
+You can use any combination of these accounts. A subscription and an API organization have separate usage records. Quota leaves missing values unavailable and never sends a billable prompt to measure capacity.
 
-1. Download `Quota-<version>-macOS-universal.zip`.
-2. Expand the ZIP.
-3. Drag `Quota.app` into the system **Applications** folder. You can instead use `~/Applications` for a per-user install that does not require an administrator password.
-4. Follow the first-launch Gatekeeper step below.
+## Install or upgrade
 
-The release is a universal app for both Apple silicon and Intel Macs. It is ad-hoc signed, not Developer ID signed or notarized, so macOS will not treat it like an App Store download.
+1. Download the universal ZIP from the [latest release](https://github.com/josephbergvinson-projects/Quota/releases/latest). It runs on Apple silicon and Intel Macs with macOS 14 or later.
+2. Quit any running copy of Quota, expand the ZIP and move `Quota.app` to `/Applications` or `~/Applications`. Replacing the app preserves your local accounts and history.
+3. Open Quota. The build is ad-hoc signed and lacks Apple notarization. If macOS blocks it, verify the download and follow [Apple’s instructions for opening a trusted app](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security**.
 
-The downloaded app requires macOS 14 or later.
+To check the download, save the matching `.sha256` file beside the ZIP. In Terminal, run the following from that folder, replacing the version with the one you downloaded.
 
-### Build from source
+```sh
+shasum -a 256 -c Quota-1.3.0-macOS-universal.zip.sha256
+```
 
-You need:
+**Before adding Google accounts**, keep a copy of `~/Library/Application Support/Quota/quota-data.json` if you might downgrade. Versions before 1.3 cannot read Google account types. To roll back, quit Quota, keep a separate copy of the current file, then restore the previous app and the pre-Google history file.
 
-- macOS 15.6 or later to run Xcode 26;
-- the full Xcode 26 app with Swift 6.2 or later (open Xcode once after installing it); and
-- for ChatGPT Plus or Pro accounts, a local Codex executable supplied by the [ChatGPT macOS app](https://openai.com/chatgpt/desktop/), the Codex app, or the [Codex CLI](https://developers.openai.com/codex/cli/); and
-- for Claude Pro or Max accounts, a current, Anthropic-signed Claude Code executable supplied by [Claude Desktop](https://claude.ai/download) or the [Claude Code installer](https://code.claude.com/docs/en/quickstart).
-- For automatic Google Antigravity usage, install [Google’s signed Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) version 1.5.30 or later.
+## Connect an account
 
-The local provider clients are needed only for their respective subscription account types. OpenAI and Anthropic API organization accounts do not require either one.
+Choose **Add Account** (⌘N), select a type, give it a name and follow the connection instructions. Install only the clients you need. Quota can accept manual readings and connect to API organizations without any local AI client.
 
-In Terminal, run:
+### OpenAI
+
+- **ChatGPT Plus and Pro.** Install the [ChatGPT Mac app](https://openai.com/chatgpt/desktop/), Codex app or [Codex CLI](https://developers.openai.com/codex/cli/). Choose **Connect ChatGPT** and complete browser sign-in. Each account gets a separate local Codex profile.
+- **Limits.** Quota shows the regular weekly Codex limit and, for Plus, the five-hour limit when reported. Other ChatGPT features such as voice and images have their own limits. Spark and unrelated model limits are excluded from account recommendations. Plus, Pro 100, Pro 200 and Pro 500 are plan labels. Business, Team, Enterprise and education plans are unsupported.
+- **Credits.** Paid usage credits and earned banked resets appear separately. Quota shows the number of available resets and any reported expiry dates.
+- **API organization.** Use an organization owner’s Admin API key. You can supply an organization ID. Quota reads 30 days of completions usage and organization costs. A project key cannot access those reports.
+
+See [Codex account and usage methods](https://developers.openai.com/codex/app-server/), [Codex authentication](https://developers.openai.com/codex/auth/), [organization usage](https://developers.openai.com/api/reference/typescript/resources/admin/subresources/organization/subresources/usage) and [costs](https://developers.openai.com/api/reference/typescript/resources/admin/subresources/organization/subresources/usage/methods/costs).
+
+### Anthropic
+
+- **Claude Pro and Max.** Install [Claude Desktop](https://claude.ai/download) or a current [Claude Code client](https://code.claude.com/docs/en/quickstart) signed by Anthropic. Choose **Connect Claude** and sign in with your Claude account. If the browser cannot return automatically, use the code option in the same sign-in window.
+- **Limits.** The five-hour and all-model weekly limits determine remaining capacity. Expand **Model-specific limits** to see any other reported windows. Claude Code supplies no daily subscription token history or banked resets to Quota.
+- **Extra usage.** Quota shows reported spend and the monthly cap, including CAD when supplied. For any prepaid balance, check **Claude Settings → Usage**.
+- **API organization.** Use an Anthropic Admin API key for your Claude Console organization. Quota reads 30 days of message usage and costs. The cost report excludes Priority Tier charges.
+
+See [Claude Code authentication](https://code.claude.com/docs/en/authentication), [profile configuration](https://code.claude.com/docs/en/env-vars), [Pro and Max access](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-or-max-plan), the [Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api) and [usage and cost reports](https://platform.claude.com/docs/en/manage-claude/usage-cost-api).
+
+### Google
+
+One Google AI plan can have several independent limits. Add the products you use. Quota does not track Gemini API usage or require a Gemini API key.
+
+- **Antigravity.** Install [Google’s signed Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) version 1.5.30 or later. Run `agy login` if needed, then choose **Connect Antigravity**. Quota checks the current personal Google account before and after [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/). Switching accounts in the CLI pauses updates for the original connection until you switch back. The card separates Gemini from Claude/GPT. Only Gemini counts toward the recommendation.
+- **Gemini Apps.** Choose **Record Usage**. Copy the **Current usage** and **Weekly limit** rows from [Gemini Usage Limits](https://gemini.google.com/usage) in English and select **Paste**, or type the percentages **used**. Review reset times in your Mac’s time zone. You can enter the shared credit balance from [Google One](https://one.google.com/ai/activity). Choose **Save Reading**. Blank fields stay unavailable for that reading.
+- **Ultra coding agents.** [Google’s pilot](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) runs through 9 January 2027. Sign in through a participating agent. Add one entry for all participating apps on that plan, then use **Record Usage** to enter the monthly percentage **remaining**. Include a reset only when the agent supplies it. This allowance is separate from Gemini Apps and both groups in Antigravity.
+
+## Using Quota
+
+**Overview** shows the latest capacity for each account. The recommendation ranks eligible accounts by the percentage left in their most constrained active limit. Quota excludes manual readings, stale data, failed refreshes, and duplicate or unverified subscription identities. Organization reports generally lack a live remaining allowance.
+
+**Refresh All** (⌘R) updates connected accounts. Quota also refreshes on launch and every 15 minutes by default. In **Settings**, choose 5, 15, 30 or 60 minutes, or turn off the interval. Manual entries keep their recorded time. A failed refresh leaves the last saved reading visible. Readings older than six hours are marked stale.
+
+**Reset Planner** (⌘2) shows today and the next seven days in your Mac’s time zone. Select an account to inspect individual limits. A newer reading can move or remove a future reset. Quota never extrapolates a repeating schedule. Windows that start on first use appear under **Available now**. Banked reset expiries stay on Overview and account details because they affect saved resets.
+
+**Usage history** shows daily or cumulative activity over 7 days, 30 days or all reported history. Token charts include only accounts that supply daily data. The all-time view merges overlapping reports without counting the same day twice. The chart splits cached input, uncached input and output when providers supply those figures.
+
+**Edit Billing Details** lets you record a subscription’s invoice plan, renewal date and cost per billing cycle in CAD. These optional fields stay on your Mac. Quota does not infer charges or advance renewal dates. If several Google entries share one subscription, record its cost once.
+
+## Privacy and storage
+
+- Accounts, optional billing details and readings live in `~/Library/Application Support/Quota/quota-data.json`. Use **Settings → Show Data Folder in Finder** to locate the file. Quota keeps history on this Mac without telemetry or cloud sync. Refreshing contacts the relevant provider.
+- Quota keeps raw provider identities and reported plan labels in memory. It saves the account type and a digest of the Antigravity identity to prevent mixing histories. Manual Google entries store the figures you save. Quota does not reuse browser cookies or scrape private web endpoints.
+- Codex and Claude Code manage their own credentials in isolated profiles. Claude Code may use its restricted credentials file as a fallback to Keychain. Antigravity uses the CLI’s current sign-in. Quota stores API organization keys in macOS Keychain, outside the history file.
+- **Remove Account** deletes that account’s local readings. Quota first signs out and removes an isolated Codex or Claude profile, or deletes the organization key. If cleanup fails, the account stays visible for a retry. Removing a Google entry leaves the shared Google login active. Removing an account does not cancel a subscription.
+
+## Build from source
+
+The source installer requires macOS 15.6 or later, full Xcode 26 or later and Swift 6.2 or later. Open Xcode once to finish setup. The prebuilt ZIP works on macOS 14 without Xcode.
 
 ```sh
 git clone https://github.com/josephbergvinson-projects/Quota.git
@@ -39,154 +91,18 @@ cd Quota
 make install
 ```
 
-`make install` checks the prerequisites, builds a release version, creates an ad-hoc signed application at `~/Applications/Quota.app`, and opens it. It does not change the machine-wide `xcode-select` setting. Updating is the same process after pulling the latest source:
+The installer builds, ad-hoc signs and opens `~/Applications/Quota.app`. It leaves the system-wide developer directory unchanged. To update a clean checkout, quit Quota, run `git pull --ff-only` and repeat `make install`. macOS may ask for Keychain access again after rebuilding.
 
-```sh
-git pull
-make install
-```
+| Command | Purpose |
+| --- | --- |
+| `make build` | Compile a debug build |
+| `make test` | Run the core test suite |
+| `make run` | Install and open a debug app |
+| `make app CONFIGURATION=release` | Install a release build without opening it |
+| `make dev` | Run from Terminal until you press Control-C |
 
-Quota looks for Codex and Claude Code in their installed apps first, then in the environment's `PATH` and their standard native CLI locations. It does not execute shell startup files. A missing local client affects only that provider's subscription connection; the rest of Quota remains usable.
+You can also open `Package.swift` in Xcode and select the `Quota` executable. The Swift package uses Apple frameworks without third-party runtime libraries.
 
-## Run and develop
-
-The packaged app is the recommended way to use Quota because it has a stable bundle identifier:
-
-```sh
-open ~/Applications/Quota.app       # open the installed app
-make run                            # rebuild a debug app and open it
-make app CONFIGURATION=release      # rebuild without opening it
-make build                          # compile a debug build
-make test                           # run the core test suite
-make dev                            # run the executable from Terminal
-```
-
-You can also open `Package.swift` in Xcode and select the `Quota` executable. `make dev` is convenient for development but keeps running in that Terminal window; use Control-C there to stop it.
-
-### Gatekeeper and signing
-
-Both the release download and the source-built app are ad-hoc signed rather than Developer ID signed or notarized by Apple. The downloaded release carries internet quarantine metadata, so on its first launch Control-click `Quota.app` and choose **Open**. If macOS still blocks it, try once, then use **System Settings → Privacy & Security → Open Anyway**. Confirm that the app came from this repository before allowing it, and do not disable Gatekeeper.
-
-Building from source is the more transparent path and usually avoids the downloaded-app quarantine prompt because the application is compiled and signed locally on your Mac.
-
-Running `make install` again replaces only `~/Applications/Quota.app`; it does not erase account history. Because each build has a new local signature, macOS may ask again for Keychain access after rebuilding.
-
-## Provider support
-
-| Account type | Connection | Data shown |
-| --- | --- | --- |
-| ChatGPT Plus or Pro | Browser sign-in handled by a locally installed Codex service | Signed-in identity and provider-reported plan when available, reported Codex quota windows, used/remaining percentages, reset times, banked resets and their reported expiries, and daily aggregate token activity |
-| Claude Pro or Max | Browser sign-in handled by a locally installed, Anthropic-signed Claude Code client | Signed-in identity and provider-reported plan when available, reported 5-hour and all-model weekly windows, optional reported model-specific windows, remaining percentages, and reset times |
-| OpenAI API organization | Admin API key from an organization owner | 30-day completions token/request history, model breakdown, and organization costs |
-| Anthropic API organization | Anthropic Admin API key for a Claude Console organization | 30-day message token history, model breakdown, and reported costs (excluding Priority Tier) |
-| Google Antigravity | Current personal Google sign-in in Antigravity CLI | Automatic Gemini and Claude/GPT quota windows and reported reset times |
-| Google Gemini Apps | Reviewed reading from Gemini and Google One | Current and weekly limits, reset times and an optional shared AI credit balance |
-| Google AI Ultra · Coding agents | Reviewed reading from an eligible agent | One shared monthly allowance and optional reset time |
-
-### Google AI
-
-Use **Add Account** for each product you use. All three work with the existing dashboard and Reset Planner. There is no Gemini API key, token estimate or billing API involved. If you enter a subscription cost, record it once for the shared plan.
-
-- **Antigravity** uses [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/). Sign in with `agy login` if needed. Quota checks the active account before and after the command and saves a digest of its identity to prevent mixing histories when the CLI account changes. The CLI owns the login. Removing the account in Quota leaves that login in place. Quota displays the enabled limits for both model groups and uses Gemini for the dashboard recommendation.
-- **Gemini Apps** has its own [Usage Limits](https://gemini.google.com/usage). Choose **Record Usage**, copy both English rows and paste them into the form, or enter the percentages used. Review reset times in the Mac’s local time zone. Add the balance from [Google One AI credit activity](https://one.google.com/ai/activity) when available. Blank fields stay unavailable in that reading.
-- **Coding agents** is optional. [Google’s Ultra pilot](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) runs through 9 January 2027. Add one entry across all participating apps. Sign in inside an eligible agent and use **Record Usage** to enter its reported monthly percentage **remaining**. Include a reset only if the agent supplies it. This allowance is independent of both Antigravity model groups and Gemini Apps.
-
-**Refresh All** skips manually recorded limits. Quota shows when they were recorded, excludes them from recommendations and never opens a browser in the background to read them.
-
-### OpenAI and Anthropic
-
-ChatGPT telemetry is the supported ChatGPT-backed **Codex** surface. It is not a general API for every quota in ChatGPT web, voice, images, deep research, or other products. Quota preserves the window names returned by Codex and leaves unsupported account-wide model breakdowns unavailable.
-
-Quota displays the Codex-reported consumer tiers as Plus, Pro 100, Pro 200, or Pro 500. These are plan names, not CAD prices. Business, Team, Enterprise, and education plans are not supported.
-
-Use **Edit Billing Details** on any ChatGPT or Claude subscription account to record the exact invoice plan, renewal date, and CAD cost per billing cycle. These optional fields are stored locally and are not available from the usage connections. Enter the amount from your own billing record; Quota does not convert list prices, predict the next charge, or advance renewal dates. If Claude Code reports only “Max,” you can enter the exact tier, such as “Max 20x.”
-
-Quota shows the usage credit balance Codex reports, separately from earned banked resets. Credit balances are not subscription prices or API organization credits. When Codex reports earned banked resets, Quota shows the provider's authoritative available count and labels any missing expiry details.
-
-The Overview uses one common 7-day, 30-day, or all-reported-history range for its headline totals and chart. Each account chart offers the same ranges; its all-time view merges that account's locally retained provider history without double-counting overlapping reports. Total tokens include every account with daily provider data. Cached input, uncached input, and output cards and chart categories appear only when at least one connected provider reports those splits; otherwise the chart is total-only. Usage charts can switch between daily activity and a cumulative running total for the selected range.
-
-API organization usage and consumer subscription usage are separate account types. An OpenAI organization key does not reveal a ChatGPT Plus/Pro allowance, and an Anthropic key for a Claude Console organization does not reveal a Claude Pro/Max allowance.
-
-Claude subscription accounts use the same Claude.ai sign-in as Claude Code—never an Anthropic API key. Quota creates a separate Claude Code configuration directory for every account. Claude Code normally stores that profile's OAuth session in macOS Keychain and can use its documented permission-restricted credentials-file fallback; Quota does not read or copy either credential. If the automatic browser return fails, the in-progress account view exposes Claude Code's official code-based fallback and submits that code only to the same running sign-in process. Anthropic currently marks the machine-readable usage control as experimental, so Quota detects support at runtime, accepts additive response changes, and leaves values unavailable if Claude Code stops reporting them.
-
-Claude Code does not currently provide Quota with daily subscription token history, requests, or banked resets. Quota displays reported extra-usage spend and the monthly cap, including CAD when Claude reports it, separately from included usage. The spending cap is not a prepaid balance; check Claude Settings → Usage for any balance that Claude Code does not report.
-
-Provider documentation:
-
-- [OpenAI Codex app-server account, rate-limit, and usage methods](https://developers.openai.com/codex/app-server/)
-- [OpenAI Codex authentication and Keychain-backed credential storage](https://developers.openai.com/codex/auth/)
-- [OpenAI organization usage endpoints](https://developers.openai.com/api/reference/typescript/resources/admin/subresources/organization/subresources/usage)
-- [OpenAI organization costs endpoint](https://developers.openai.com/api/reference/typescript/resources/admin/subresources/organization/subresources/usage/methods/costs)
-- [Claude Code authentication](https://code.claude.com/docs/en/authentication)
-- [Claude Code environment isolation with `CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars)
-- [Using Claude Code with a Claude Pro or Max plan](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-or-max-plan)
-- [Anthropic Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api)
-- [Anthropic Usage and Cost API](https://platform.claude.com/docs/en/manage-claude/usage-cost-api)
-
-## Reset planner
-
-The Reset Planner is a compact rolling one-week-ahead calendar in the Mac's current time zone. It starts today and includes the same weekday next week; past dates are not included. It shows:
-
-- each reported reset time;
-- the account and provider;
-- the provider window name;
-- remaining capacity from the reading that supplied the event; and
-- when that reading was captured.
-
-Historical snapshots preserve past reset events. Quota does not project a repeating schedule from a single reset, so an empty day means “no reset was reported for this day,” not “no reset can occur.”
-
-Banked-reset expiries stay on the Overview and account detail views. They are not placed on this calendar because an expiry removes a saved reset; it does not reset quota capacity.
-
-If a future reset is changed or removed by a newer reading before it occurs, the planner drops the superseded event. Completed resets remain in local history.
-
-Codex can report a real unused capacity window with a provisional reset time that moves on every refresh. Quota retains the reported 100% capacity and shows the window on today's planner as “Available now — reset clock starts on first use,” rather than presenting the moving placeholder as a scheduled reset. Stable provider-reported reset times remain visible on their actual calendar dates.
-
-Quota shows the regular Codex one-week window for ChatGPT Pro. For ChatGPT Plus, it also shows the regular five-hour window when Codex reports it. GPT-5.3-Codex-Spark and unrelated buckets remain outside regular account rotation planning.
-
-## Local data and credentials
-
-- Account metadata and usage history live at `~/Library/Application Support/Quota/quota-data.json`.
-- Signed-in provider identities and raw plan labels are shown after a successful refresh and used to warn about duplicate connections; those raw values stay in memory. Quota persists the normalized account type (for example, ChatGPT Plus or Claude Max) with local account metadata so it remains accurate after relaunch.
-- OpenAI and Anthropic Admin API keys are generic-password items in macOS Keychain and never enter the JSON data file.
-- When an Admin API account is added, Quota saves its reconnectable account record before writing the Keychain item. If Keychain rejects the key, Quota rolls that record back; if rollback is also unavailable, the keyless account remains visible so it can be repaired or removed.
-- ChatGPT managed credentials are stored by Codex in macOS Keychain. Quota keeps each account's local Codex profile separate.
-- Claude managed credentials are owned by Claude Code, normally in macOS Keychain with its documented permission-restricted file fallback. Quota gives each account a stable, separate profile and never writes those credentials to its history.
-- Removal is fail-closed: Quota deletes an Admin API account's Keychain item, or signs a managed ChatGPT/Claude profile out and deletes it, before removing the account and its history. If secure cleanup cannot be confirmed, the account and history stay visible so Remove Account can safely be tried again. A failure while saving the final metadata removal can leave a visible account whose credential or managed profile has already been cleared; it can be reconnected or removed again. Removing a managed account does not cancel the underlying subscription.
-- Quota does not collect analytics or upload your account history. Refreshing an account still contacts its provider.
-
-Refresh All batches nearby responses into atomic saves and reuses unchanged JSON snapshots. Older versions cannot load the new Google account types. To roll back, quit Quota and restore both the previous app and a copy of `quota-data.json` from before adding Google accounts.
-
-The installer and rebuild commands replace the application bundle only. They do not delete the JSON history file, Codex or Claude Code account directories, or Keychain items.
-
-## Architecture
-
-The Swift package is split into a reusable core and a macOS UI:
-
-```text
-QuotaCore
-  Models          typed availability, accounts, snapshots, quota windows
-  Providers       ChatGPT, Claude Code, Google AI, OpenAI Admin, Anthropic Admin
-  Networking      bounded URLSession client
-  Persistence     atomic local JSON and Keychain credentials
-  Analytics       aggregate capacity, recommendation, reset events
-  Services        refresh registry and serialized repository mutations
-
-Quota
-  App             lifecycle and app state
-  Features        overview, accounts, reset planner, settings
-  Components      native reusable SwiftUI/AppKit presentation
-```
-
-Provider code depends on core models, never on SwiftUI or AppKit. The weekly planner consumes normalized `QuotaWindow` values and does not know which provider produced them. Adding a future provider therefore requires a connector plus mapping into `UsageSnapshot`, rather than restructuring the dashboard.
-
-## Known limitations
-
-- OpenAI API activity currently covers the completions usage resource plus total organization cost; other service-specific usage resources can be added independently.
-- Anthropic API organization activity covers the Claude Console Messages Usage and Cost reports. Anthropic does not expose those organization reports for individual consumer accounts, does not include Priority Tier charges in the cost report, and does not report an exact live remaining allowance or fixed reset through those endpoints.
-- API rate-limit endpoints generally expose configured ceilings, not an exact live remaining token bucket, so Quota does not present them as live capacity.
-- The ChatGPT integration uses Codex's documented app-server interface, which Codex currently labels experimental. Read-only refreshes retry one transient timeout or internal service error in a fresh process; persistent connection failures are shown and never replaced by guessed values.
-- The Claude integration uses an experimental structured usage control exposed by current Claude Code and the official Agent SDK. Quota capability-checks the response and preserves the last successful reading when the control is unavailable or changes, but an Anthropic update can temporarily require a Quota update.
-- Claude subscription usage exposes current rate-limit windows, not a complete historical token feed. Quota stores successful capacity readings locally but does not present those readings as provider-reported token history.
-- Readings older than six hours remain visible as historical values but are marked stale and excluded from “best account” recommendations until refreshed or recorded again.
-- Account history stays on the current Mac; there is no built-in device sync.
-- Public downloads are ad-hoc signed rather than Developer ID signed or notarized, so first launch requires the Gatekeeper step described above.
+- **QuotaCore** contains provider connectors, account and usage models, networking, persistence and analytics. Providers map reports into `UsageSnapshot` and `QuotaWindow` values. The local Codex and Claude Code reporting interfaces can change independently of Quota.
+- **Quota** contains the SwiftUI and AppKit interface. It caches chart and planner results until their inputs change. Refresh All groups nearby replies into atomic saves and reuses unchanged history to keep large accounts responsive.
+- The [release workflow](.github/workflows/release.yml) tests tagged source, builds both Mac architectures, verifies the signed app after unpacking and publishes the ZIP with its SHA-256 checksum.

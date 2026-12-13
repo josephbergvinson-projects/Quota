@@ -94,8 +94,11 @@ fi
 if [[ "${claude_available}" == false ]]; then
     print -u2 "Note: Claude Pro and Max connections require Claude Desktop or a current Claude Code install."
 fi
+if ! command -v agy >/dev/null 2>&1 && [[ ! -x "${HOME}/.local/bin/agy" && ! -x /opt/homebrew/bin/agy && ! -x /usr/local/bin/agy ]]; then
+    print -u2 "Google Antigravity refresh requires the Google-signed Antigravity CLI (agy) 1.5.30 or later."
+fi
 if [[ "${codex_available}" == false && "${claude_available}" == false ]]; then
-    print -u2 "      Quota can still be used with an OpenAI or Anthropic organization Admin API key."
+    print -u2 "Gemini Apps and Ultra coding agent readings work without a local client. OpenAI and Anthropic API organizations use Admin API keys."
 fi
 
 "${script_directory}/build-app.sh" release --open
