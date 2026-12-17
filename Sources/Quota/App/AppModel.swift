@@ -103,6 +103,8 @@ final class AppModel: ObservableObject {
     private var clockTask: Task<Void, Never>?
     private var chatGPTLoginSessions: [UUID: ChatGPTManagedLoginSession] = [:]
     private var claudeLoginSessions: [UUID: ClaudeCodeManagedLoginSession] = [:]
+    // All tracked Antigravity accounts share one CLI sign-in.
+    private var antigravityLogin: (accountID: UUID, task: Task<Void, Error>)?
     private var providerIdentities: [UUID: ProviderIdentityPresentation] = [:]
     private var accountIDsPendingRemoval: Set<UUID> = []
     private var didStart = false
@@ -163,6 +165,7 @@ final class AppModel: ObservableObject {
     deinit {
         automaticRefreshTask?.cancel()
         clockTask?.cancel()
+        antigravityLogin?.task.cancel()
     }
 
     var accounts: [ConnectedAccount] {
@@ -217,7 +220,7 @@ final class AppModel: ObservableObject {
                     && identityWarnings[$0.account.id] == nil
                     && $0.account.kind.canRefresh
                     && !didFailRefresh($0.account.id)
-                    && ($0.account.kind != .antigravity || providerIdentities[$0.account.id] != nil)
+                    && ($0.account.kind != .antigravity || isVerifiedAntigravityAccount($0.account.id))
             }
             .sorted { left, right in
                 guard
@@ -234,6 +237,11 @@ final class AppModel: ObservableObject {
                 return leftRemaining > rightRemaining
             }
             .first
+    }
+
+    func isVerifiedAntigravityAccount(_ id: UUID) -> Bool {
+        guard case .refreshed = refreshStates[id] else { return false }
+        return antigravityLogin == nil && providerIdentities[id] != nil
     }
 
     private func didFailRefresh(_ accountID: UUID) -> Bool {
@@ -258,7 +266,7 @@ final class AppModel: ObservableObject {
             state = try await repository.load()
             for account in state.accounts {
                 refreshStates[account.id] = .idle
-                if account.kind.isManagedSubscription {
+                if account.kind.reportsIdentity {
                     connectionStates[account.id] = .idle
                 }
             }
@@ -279,13 +287,50 @@ final class AppModel: ObservableObject {
         scheduleAutomaticRefresh()
     }
 
+    var isSigningInToAntigravity: Bool { antigravityLogin != nil }
+
+    var canReconnectAntigravity: Bool {
+        !isSigningInToAntigravity && !state.accounts.contains {
+            $0.kind == .antigravity && refreshStates[$0.id] == .refreshing
+        }
+    }
+
+    func reconnectAntigravity(accountID: UUID) async {
+        guard canReconnectAntigravity, canAcceptRefreshResult(for: accountID),
+              account(withID: accountID)?.kind == .antigravity else { return }
+
+        let task = Task { try await AntigravityUsageProvider.signIn() }
+        antigravityLogin = (accountID, task)
+        connectionStates[accountID] = .waitingInBrowser
+        let result = await task.result
+        antigravityLogin = nil
+        guard canAcceptRefreshResult(for: accountID) else { return }
+        connectionStates[accountID] = .idle
+
+        var accountsToCheck = state.accounts.filter { $0.kind == .antigravity }
+        if case let .failure(error) = result, !(error is CancellationError) {
+            refreshStates[accountID] = .failed(error.localizedDescription)
+            accountsToCheck.removeAll { $0.id == accountID }
+        }
+        // Even cancellation can race browser completion. Recheck the shared CLI identity
+        // and let the repository enforce each account's original binding before saving.
+        await refresh(accountsToCheck)
+    }
+
+    func cancelAntigravityLogin(accountID: UUID) {
+        guard antigravityLogin?.accountID == accountID else { return }
+        antigravityLogin?.task.cancel()
+    }
+
     func connectAntigravity(_ account: ConnectedAccount) async throws {
         guard let repository, let refreshService else { throw AccountRemovalError.providerUnavailable }
+        guard !isSigningInToAntigravity else { throw AntigravitySignInInProgress() }
         let result = try await refreshService.refresh(account: account)
         state = try await repository.addAntigravity(account: account, reading: result)
         updateProviderIdentity(from: result, accountID: account.id)
         updateIdentityWarnings()
         refreshStates[account.id] = .refreshed(result.snapshot.capturedAt)
+        connectionStates[account.id] = .connected
         selection = .account(account.id)
     }
 
@@ -363,6 +408,7 @@ final class AppModel: ObservableObject {
         guard
             let repository,
             !accountIDsPendingRemoval.contains(account.id),
+            antigravityLogin?.accountID != account.id,
             self.account(withID: account.id) != nil
         else {
             return
@@ -480,6 +526,7 @@ final class AppModel: ObservableObject {
         guard let refreshService, let repository else { return }
         let pendingAccounts = candidates.filter {
             $0.kind.canRefresh && !accountIDsPendingRemoval.contains($0.id)
+                && ($0.kind != .antigravity || !isSigningInToAntigravity)
                 && connectionStates[$0.id]?.isInProgress != true
                 && refreshStates[$0.id] != .refreshing
         }
@@ -489,10 +536,6 @@ final class AppModel: ObservableObject {
             for account in pendingAccounts {
                 refreshStates[account.id] = .refreshing
                 refreshWarnings[account.id] = nil
-                if account.kind == .antigravity {
-                    providerIdentities[account.id] = nil
-                    identityWarnings[account.id] = nil
-                }
                 group.addTask {
                     do {
                         let result = try await refreshService.refresh(account: account)
@@ -540,8 +583,10 @@ final class AppModel: ObservableObject {
                         guard let account = account(withID: id), let latest = latestSnapshots[id] else { continue }
                         refreshStates[id] = .refreshed(latest.capturedAt)
                         guard latest.id == result.snapshot.id else { continue }
-                        if account.kind.isManagedSubscription { connectionStates[id] = .connected }
-                        if account.kind.reportsIdentity { updateProviderIdentity(from: result, accountID: id) }
+                        if account.kind.reportsIdentity {
+                            connectionStates[id] = .connected
+                            updateProviderIdentity(from: result, accountID: id)
+                        }
                         refreshWarnings[id] = result.warnings.first
                     }
                     updateIdentityWarnings()
@@ -858,6 +903,10 @@ final class AppModel: ObservableObject {
         )
     }
 
+}
+
+private struct AntigravitySignInInProgress: LocalizedError {
+    var errorDescription: String? { "Finish Antigravity sign-in before adding another account." }
 }
 
 private enum AccountRemovalError: LocalizedError {

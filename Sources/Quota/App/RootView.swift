@@ -38,6 +38,7 @@ struct RootView: View {
         case let .account(accountID):
             if let account = model.account(withID: accountID) {
                 AccountDetailView(account: account)
+                    .id(accountID)
             } else {
                 ContentUnavailableView(
                     "Account not found",

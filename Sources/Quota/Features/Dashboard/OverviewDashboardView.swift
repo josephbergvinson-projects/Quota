@@ -32,7 +32,7 @@ struct OverviewDashboardView: View {
 
     private var dashboard: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: 20) {
                 header
                 if hasDailyTokenReporting {
                     summaryMetrics
@@ -47,7 +47,7 @@ struct OverviewDashboardView: View {
                     LazyVGrid(
                         columns: [
                             GridItem(
-                                .adaptive(minimum: 270),
+                                .adaptive(minimum: 264),
                                 spacing: 14,
                                 alignment: .top
                             )
@@ -120,8 +120,11 @@ struct OverviewDashboardView: View {
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
                             Text(recommendation.account.displayName)
                                 .font(.title3.weight(.semibold))
+                                .lineLimit(1)
+                                .help(recommendation.account.displayName)
                             Text("· \(QuotaFormat.percentage(remaining)) left")
                                 .foregroundStyle(.secondary)
+                                .fixedSize()
                         }
                         if let windowName = recommendation.limitingWindowName {
                             Text("Based on the most constrained reported window: \(windowName)")
@@ -186,40 +189,71 @@ struct OverviewDashboardView: View {
         }
     }
 
+    @ViewBuilder
     private var summaryMetrics: some View {
+        if hasTokenSplit {
+            ViewThatFits(in: .horizontal) {
+                metricGrid(columns: 4)
+                    .frame(minWidth: 4 * 180 + 3 * 12)
+                metricGrid(columns: 2)
+            }
+        } else {
+            HStack(spacing: 12) {
+                Label("Total tokens", systemImage: "text.word.spacing")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(totalTokenValue)
+                    .font(.title2.weight(.semibold))
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                Text(totalTokenDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+            .padding(16)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(.quaternary, lineWidth: 1)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var totalTokenValue: String {
+        tokenBreakdown.totalTokens.map(QuotaFormat.compactNumber) ?? "—"
+    }
+
+    private func metricGrid(columns: Int) -> some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 180), spacing: 12)],
+            columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: columns),
             spacing: 12
         ) {
             MetricCard(
                 title: "Total tokens",
-                value: tokenBreakdown.totalTokens.map(QuotaFormat.compactNumber) ?? "—",
+                value: totalTokenValue,
                 detail: totalTokenDetail,
                 symbol: "text.word.spacing"
             )
-
-            if hasTokenSplit {
-                MetricCard(
-                    title: "Uncached input",
-                    value: tokenBreakdown.uncachedInputTokens.map(QuotaFormat.compactNumber) ?? "—",
-                    detail: uncachedTokenDetail,
-                    symbol: "square.dashed"
-                )
-
-                MetricCard(
-                    title: "Cached input",
-                    value: tokenBreakdown.cachedInputTokens.map(QuotaFormat.compactNumber) ?? "—",
-                    detail: splitTokenDetail,
-                    symbol: "bolt.horizontal.circle"
-                )
-
-                MetricCard(
-                    title: "Output tokens",
-                    value: tokenBreakdown.outputTokens.map(QuotaFormat.compactNumber) ?? "—",
-                    detail: splitTokenDetail,
-                    symbol: "arrow.up.circle"
-                )
-            }
+            MetricCard(
+                title: "Uncached input",
+                value: tokenBreakdown.uncachedInputTokens.map(QuotaFormat.compactNumber) ?? "—",
+                detail: uncachedTokenDetail,
+                symbol: "square.dashed"
+            )
+            MetricCard(
+                title: "Cached input",
+                value: tokenBreakdown.cachedInputTokens.map(QuotaFormat.compactNumber) ?? "—",
+                detail: splitTokenDetail,
+                symbol: "bolt.horizontal.circle"
+            )
+            MetricCard(
+                title: "Output tokens",
+                value: tokenBreakdown.outputTokens.map(QuotaFormat.compactNumber) ?? "—",
+                detail: splitTokenDetail,
+                symbol: "arrow.up.circle"
+            )
         }
     }
 
@@ -279,114 +313,59 @@ struct OverviewDashboardView: View {
 
 private struct AccountCapacityCard: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var minimumCardHeight: CGFloat = 176
     let capacity: AccountCapacity
 
     var body: some View {
         Button {
             model.selection = .account(capacity.account.id)
         } label: {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     ProviderIcon(provider: capacity.account.kind.provider, size: 32)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(capacity.account.displayName)
                             .font(.headline)
                             .lineLimit(1)
+                            .help(capacity.account.displayName)
                         Text(model.planName(for: capacity.account))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .help(model.planName(for: capacity.account))
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
                 }
 
-                if capacity.account.kind == .antigravity {
-                    antigravityCapacity
-                } else {
-                    CapacityBar(capacity: capacity)
-                }
+                CapacityBar(
+                    capacity: capacity,
+                    refreshFailed: didRefreshFail,
+                    thirdPartyRemaining: thirdPartyRemaining
+                )
 
-                if let bankedResetCredits, bankedResetCredits.availableCount > 0 {
-                    let description = bankedResetDescription(bankedResetCredits)
-                    Label(
-                        description,
-                        systemImage: bankedResetHasPassedExpiry(bankedResetCredits)
-                            ? "clock.badge.exclamationmark"
-                            : "arrow.counterclockwise.circle"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(
-                        bankedResetHasPassedExpiry(bankedResetCredits)
-                            ? Color.orange
-                            : Color.secondary
-                    )
-                    .lineLimit(metadataLineLimit)
-                    .help(description)
-                }
-
-                HStack {
-                    if let reset = capacity.nextResetAt {
-                        Label(
-                            "\(capacity.account.kind == .antigravity ? "Gemini reset" : "Next reset") \(reset.formatted(date: .abbreviated, time: .shortened))",
-                            systemImage: "clock"
-                        )
-                    } else if capacity.windowActivation == .startsOnFirstUse {
-                        Label(
-                            capacity.isStale || didRefreshFail
-                                ? "Last reported: reset clock not started"
-                                : "Reset clock starts on first use",
-                            systemImage: "play.circle"
-                        )
-                    } else {
-                        Label("Reset unavailable", systemImage: "clock.badge.questionmark")
+                VStack(alignment: .leading, spacing: 7) {
+                    resetLabel
+                    readingLabel
+                    if let bankedResetCredits, bankedResetCredits.availableCount > 0 {
+                        let description = bankedResetDescription(bankedResetCredits)
+                        let hasExpired = bankedResetHasPassedExpiry(bankedResetCredits)
+                        Label(description, systemImage: hasExpired
+                            ? "clock.badge.exclamationmark" : "arrow.counterclockwise.circle")
+                            .foregroundStyle(hasExpired ? Color.orange : Color.secondary)
+                            .help(description)
                     }
-                    Spacer()
                 }
+                .labelStyle(CardMetadataStyle())
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(metadataLineLimit)
-
-                if case .failed = model.refreshStates[capacity.account.id] {
-                    Label("Refresh failed · showing the last saved reading", systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .lineLimit(metadataLineLimit)
-                } else if !capacity.account.kind.canRefresh {
-                    Label(capacity.capturedAt.map {
-                        let prefix = capacity.isStale ? "Stale · recorded" : "Recorded"
-                        return "\(prefix) \($0.formatted(.relative(presentation: .named)))"
-                    } ?? "Record usage in account details", systemImage: "pencil")
-                        .font(.caption)
-                        .foregroundStyle(capacity.isStale ? Color.orange : Color.secondary)
-                        .lineLimit(metadataLineLimit)
-                } else if let capturedAt = capacity.capturedAt {
-                    Label(
-                        capacity.isStale
-                            ? "Reading is stale · updated \(capturedAt.formatted(.relative(presentation: .named)))"
-                            : "Updated \(capturedAt.formatted(.relative(presentation: .named)))",
-                        systemImage: capacity.isStale ? "clock.badge.exclamationmark" : "checkmark.circle"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(capacity.isStale ? Color.orange : Color.secondary)
-                    .lineLimit(metadataLineLimit)
-                } else {
-                    Label("Not refreshed yet", systemImage: "clock")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(metadataLineLimit)
-                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(15)
-            .frame(
-                maxWidth: .infinity,
-                minHeight: 190,
-                maxHeight: dynamicTypeSize.isAccessibilitySize ? nil : 190,
-                alignment: .topLeading
-            )
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: minimumCardHeight, alignment: .topLeading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -398,47 +377,48 @@ private struct AccountCapacityCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var antigravityCapacity: some View {
-        HStack(spacing: 14) {
-            poolBar("Gemini", remaining: capacity.remainingFraction)
-            if let snapshot = model.latestSnapshots[capacity.account.id],
-               let other = UsageAnalytics.antigravityThirdPartyRemaining(in: snapshot, now: model.now) {
-                poolBar("Claude/GPT", remaining: other)
-            }
+    private var thirdPartyRemaining: Double? {
+        guard capacity.account.kind == .antigravity, let snapshot = model.latestSnapshots[capacity.account.id] else {
+            return nil
+        }
+        return UsageAnalytics.antigravityThirdPartyRemaining(in: snapshot, now: model.now)
+    }
+
+    @ViewBuilder
+    private var resetLabel: some View {
+        if let reset = capacity.nextResetAt {
+            let prefix = capacity.account.kind == .antigravity ? "Gemini reset" : "Next reset"
+            Label("\(prefix) \(reset.formatted(date: .abbreviated, time: .shortened))", systemImage: "clock")
+        } else if capacity.windowActivation == .startsOnFirstUse {
+            Label(capacity.isStale || didRefreshFail
+                ? "Reset clock had not started" : "Reset clock starts on first use", systemImage: "play.circle")
+        } else {
+            Label("Reset unavailable", systemImage: "clock.badge.questionmark")
         }
     }
 
-    private func poolBar(_ name: String, remaining: Double?) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(name)
-                    .font(.caption.weight(.medium))
-                Spacer(minLength: 0)
-                Text(remaining.map { "\(QuotaFormat.percentage($0)) left" } ?? "—")
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
-            if let remaining {
-                let status: CapacityStatus = capacity.isStale || didRefreshFail
-                    ? .stale : .freshStatus(forRemainingFraction: remaining)
-                CapacityProgressIndicator(remainingFraction: remaining, status: status)
-            }
+    @ViewBuilder
+    private var readingLabel: some View {
+        let manual = !capacity.account.kind.canRefresh
+        let age = capacity.capturedAt?.formatted(.relative(presentation: .named))
+        if didRefreshFail {
+            Label(age.map { "Refresh failed · last reading \($0)" } ?? "Refresh failed",
+                  systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.red)
+        } else if let age {
+            let action = manual ? "Recorded" : "Updated"
+            let icon = manual ? "pencil" : "checkmark.circle"
+            Label(capacity.isStale ? "Stale · \(action.lowercased()) \(age)" : "\(action) \(age)",
+                  systemImage: capacity.isStale ? "clock.badge.exclamationmark" : icon)
+                .foregroundStyle(capacity.isStale ? Color.orange : Color.secondary)
+        } else {
+            Label(manual ? "Record usage in account details" : "Not refreshed yet",
+                  systemImage: manual ? "pencil" : "clock")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name)
-        .accessibilityValue(remaining.map { "\(QuotaFormat.percentage($0)) left" } ?? "Unavailable")
     }
 
     private var bankedResetCredits: BankedResetCredits? {
         model.latestSnapshots[capacity.account.id]?.bankedResetCredits.value
-    }
-
-    private var metadataLineLimit: Int {
-        dynamicTypeSize.isAccessibilitySize ? 2 : 1
     }
 
     private var didRefreshFail: Bool {
@@ -487,5 +467,14 @@ private struct AccountCapacityCard: View {
             ? "reported expiry"
             : "earliest expiry"
         return "\(availabilityDescription) · \(expiryLabel) \(formattedExpiry)"
+    }
+}
+
+private struct CardMetadataStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            configuration.icon.frame(width: 14)
+            configuration.title
+        }
     }
 }

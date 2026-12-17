@@ -27,7 +27,7 @@ You can use any combination of these accounts. A subscription and an API organiz
 To check the download, save the matching `.sha256` file beside the ZIP. In Terminal, run the following from that folder, replacing the version with the one you downloaded.
 
 ```sh
-shasum -a 256 -c Quota-1.3.0-macOS-universal.zip.sha256
+shasum -a 256 -c Quota-1.3.1-macOS-universal.zip.sha256
 ```
 
 **Before adding Google accounts**, keep a copy of `~/Library/Application Support/Quota/quota-data.json` if you might downgrade. Versions before 1.3 cannot read Google account types. To roll back, quit Quota, keep a separate copy of the current file, then restore the previous app and the pre-Google history file.
@@ -58,7 +58,9 @@ See [Claude Code authentication](https://code.claude.com/docs/en/authentication)
 
 One Google AI plan can have several independent limits. Add the products you use. Quota does not track Gemini API usage or require a Gemini API key.
 
-- **Antigravity.** Install [Google’s signed Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) version 1.5.30 or later. Run `agy login` if needed, then choose **Connect Antigravity**. Quota checks the current personal Google account before and after [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/). Switching accounts in the CLI pauses updates for the original connection until you switch back. The card separates Gemini from Claude/GPT. Only Gemini counts toward the recommendation.
+- **Antigravity.** Install [Google’s signed Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) version 1.5.30 or later. Run `agy login` if needed, then choose **Connect Antigravity**. Quota checks the current personal Google account before and after [reading limits](https://antigravity.google/docs/cli/commands/usage/). The card separates Gemini from Claude/GPT. Only Gemini counts toward the recommendation.
+  - If a refresh times out, Quota retries once. Choose **Refresh** to try again. **Last verified** identifies the last account Quota verified during this session. Failed refreshes keep the previous reading out of recommendations.
+  - If you’re signed out, open the account and choose **Reconnect Antigravity** beside **Refresh**. [Sign in through the browser](https://antigravity.google/docs/install/?tab=cli) with the original Google account. The CLI shares this sign-in with Quota. Switching accounts pauses updates for the original connection until you switch back.
 - **Gemini Apps.** Choose **Record Usage**. Copy the **Current usage** and **Weekly limit** rows from [Gemini Usage Limits](https://gemini.google.com/usage) in English and select **Paste**, or type the percentages **used**. Review reset times in your Mac’s time zone. You can enter the shared credit balance from [Google One](https://one.google.com/ai/activity). Choose **Save Reading**. Blank fields stay unavailable for that reading.
 - **Ultra coding agents.** [Google’s pilot](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) runs through 9 January 2027. Sign in through a participating agent. Add one entry for all participating apps on that plan, then use **Record Usage** to enter the monthly percentage **remaining**. Include a reset only when the agent supplies it. This allowance is separate from Gemini Apps and both groups in Antigravity.
 

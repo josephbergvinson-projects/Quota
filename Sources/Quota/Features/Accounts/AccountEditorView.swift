@@ -63,6 +63,7 @@ struct AccountEditorView: View {
                             }
                         }
                         .onChange(of: accountKind) { _, newValue in
+                            validationMessage = nil
                             displayName = newValue.displayName
                             organizationIdentifier = ""
                             credential = ""
@@ -74,18 +75,19 @@ struct AccountEditorView: View {
                     }
 
                     TextField("Name", text: $displayName)
-                        .textFieldStyle(.roundedBorder)
 
                     if accountKind == .openAIAPI {
                         TextField("Organization ID (optional)", text: $organizationIdentifier)
-                            .textFieldStyle(.roundedBorder)
                     }
                 }
 
                 if accountKind.isSubscription {
                     Section("Subscription Billing") {
-                        TextField("Plan on invoice (optional)", text: $subscriptionPlan,
-                                  prompt: Text(accountKind.provider == .google ? "e.g. Google AI Ultra" : ""))
+                        TextField(
+                            "Plan on invoice (optional)",
+                            text: $subscriptionPlan,
+                            prompt: Text("e.g. \(accountKind.provider == .google ? "Google AI Ultra" : accountKind.shortName)")
+                        )
                         TextField("Cost per billing cycle (CAD)", text: $subscriptionCost, prompt: Text("e.g. 129.99"))
                         Toggle("Record a renewal date", isOn: $hasRenewalDate)
                         if hasRenewalDate {
@@ -93,7 +95,7 @@ struct AccountEditorView: View {
                                 .environment(\.calendar, SubscriptionBillingDetails.billingCalendar)
                                 .environment(\.timeZone, .gmt)
                         }
-                        Text("Optional. Copy the details from your invoice or billing settings. Quota does not fetch billing data or advance this date automatically.")
+                        Text("Optional. Copy your invoice details here. Quota keeps them on this Mac and leaves the renewal date as entered.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if let url = billingURL {
@@ -105,18 +107,15 @@ struct AccountEditorView: View {
                 if accountKind.requiresCredential {
                     Section("Connection") {
                         SecureField(
-                            mode.existingAccount == nil ? "Admin API key" : "New admin API key (leave blank to keep current)",
-                            text: $credential
+                            mode.existingAccount == nil ? "Admin API key" : "New Admin API key",
+                            text: $credential,
+                            prompt: mode.existingAccount == nil ? nil : Text("Leave blank to keep the current key")
                         )
-                        .textFieldStyle(.roundedBorder)
+                        .privacySensitive()
 
-                        Label {
-                            Text(credentialGuidance)
-                        } icon: {
-                            Image(systemName: "key.fill")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        Label(credentialGuidance, systemImage: "key.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
 
                         Label(
                             "The key is stored in macOS Keychain and is never written to Quota's data file.",
@@ -127,8 +126,11 @@ struct AccountEditorView: View {
                     }
                 } else if accountKind == .antigravity {
                     Section("Connection") {
-                        Label("Use the current Google sign-in in Antigravity CLI.", systemImage: "person.badge.key")
-                        Text("Quota reads Gemini and Claude/GPT limits separately. Use Google’s Antigravity CLI 1.5.30 or later. If needed, run agy login in Terminal, then refresh.")
+                        Label("Quota uses the current personal Google account in Antigravity CLI.", systemImage: "person.badge.key")
+                            .font(.callout)
+                        Text(mode.existingAccount == nil
+                            ? "Use Google’s Antigravity CLI 1.5.30 or later. If you need to sign in, run agy login in Terminal."
+                            : "To sign in again, choose Reconnect Antigravity in the account toolbar.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if let url = URL(string: "https://antigravity.google/docs/getting-started/?tab=cli") {
@@ -141,68 +143,34 @@ struct AccountEditorView: View {
                     }
                 } else if accountKind == .geminiApps {
                     Section("Usage") {
-                        Text("Gemini Apps has its own limits. After adding the account, use Record Usage to paste or enter the readings from Google. Automatic refresh applies to Antigravity separately.")
+                        Text("Choose Record Usage to paste or enter your Gemini Apps limits. Check the Google account on the usage page before saving.")
                             .font(.callout)
                         GoogleUsageLink()
                     }
-                } else if accountKind.isChatGPTSubscription {
+                } else if accountKind.isManagedSubscription {
                     Section("Connection") {
-                        Label {
-                            Text("Quota opens OpenAI's managed ChatGPT sign-in through the local Codex service. Codex keeps each account's tokens in macOS Keychain.")
-                        } icon: {
-                            Image(systemName: "person.badge.key")
-                        }
+                        Label(
+                            accountKind.isChatGPTSubscription
+                                ? "Codex keeps a separate profile for each ChatGPT account and stores credentials in macOS Keychain."
+                                : "Claude Code keeps a separate local profile for each Claude account.",
+                            systemImage: "person.badge.key"
+                        )
                         .font(.callout)
 
-                        Text("After adding the account, finish sign-in in your browser. Quota reads only the supported Codex quota windows and aggregate token history; other ChatGPT product limits stay unavailable.")
+                        Text(mode.existingAccount == nil
+                            ? "Finish signing in through your browser. Quota shows the limits and activity your client reports."
+                            : "Use the account toolbar to sign in again. Editing these details leaves your sign-in unchanged.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                    }
-                } else if accountKind.isClaudeSubscription {
-                    Section("Connection") {
-                        Label {
-                            Text("Quota asks Anthropic's installed Claude Code client to open its secure sign-in page. Claude Code keeps this account's managed session isolated in its own local profile.")
-                        } icon: {
-                            Image(systemName: "person.badge.key")
-                        }
-                        .font(.callout)
-
-                        Text("After adding the account, finish sign-in in your browser. Quota reads only the usage windows and reset times Claude Code reports; token history and other missing metrics stay hidden.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if let validationMessage {
-                    Section {
-                        Label(validationMessage, systemImage: "exclamationmark.circle")
-                            .foregroundStyle(.red)
                     }
                 }
             }
             .formStyle(.grouped)
             .disabled(isSaving)
 
-            Divider()
-
-            HStack {
-                Button("Cancel", role: .cancel) {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-                .disabled(isSaving)
-                Spacer()
-                if isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-                Button(primaryButtonTitle) {
-                    save()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(isSaving)
-            }
-            .padding(16)
+            AccountSheetFooter(
+                primaryTitle: primaryButtonTitle, isSaving: isSaving, message: validationMessage, save: save
+            )
         }
         .frame(width: 520, height: accountKind.requiresCredential ? 500 : 600)
         .navigationTitle(mode.title)
@@ -304,6 +272,40 @@ struct AccountEditorView: View {
         } catch {
             validationMessage = error.localizedDescription
             isSaving = false
+        }
+    }
+}
+
+/// Keep validation and actions visible even when extra fields make the form scroll.
+struct AccountSheetFooter: View {
+    @Environment(\.dismiss) private var dismiss
+    let primaryTitle: String
+    let isSaving: Bool
+    let message: String?
+    let save: @MainActor () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let message {
+                Label(message, systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+            }
+            Divider()
+            HStack {
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                if isSaving { ProgressView().controlSize(.small) }
+                Button(primaryTitle, action: save)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .disabled(isSaving)
+            .padding(16)
         }
     }
 }

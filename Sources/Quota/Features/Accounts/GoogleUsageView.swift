@@ -27,7 +27,7 @@ struct UltraAgentsLink: View {
 
 struct UltraAgentsHelp: View {
     var body: some View {
-        Text("Eligible coding agents share one monthly allowance separate from Antigravity and Gemini Apps. Use Record Usage to enter the percentage left shown by a connected agent.")
+        Text("Eligible coding agents share one monthly allowance, separate from Antigravity and Gemini Apps. Record the percentage remaining from any connected agent.")
             .font(.callout)
         UltraAgentsLink()
     }
@@ -40,15 +40,16 @@ struct GoogleUsageView: View {
     @State private var reading = GeminiAppsReading()
     @State private var agentRemaining = ""
     @State private var agentReset: Date?
-    private var isAgent: Bool { account.kind == .googleAIUltraAgents }
     @State private var message: String?
     @State private var isSaving = false
+
+    private var isAgent: Bool { account.kind == .googleAIUltraAgents }
 
     var body: some View {
         VStack(spacing: 0) {
             Form {
                 if isAgent {
-                    Section(account.displayName) {
+                    Section("Record Usage · \(account.displayName)") {
                         UltraAgentsHelp()
                     }
                     usageRow("Monthly allowance", value: $agentRemaining, reset: $agentReset)
@@ -58,44 +59,35 @@ struct GoogleUsageView: View {
             }
             .formStyle(.grouped)
             .disabled(isSaving)
-            if let message {
-                Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
-                    .padding(12)
-            }
-            Divider()
-            HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Spacer()
-                if isSaving { ProgressView().controlSize(.small) }
-                Button("Save Reading") {
-                    isSaving = true
-                    Task {
-                        do {
-                            let snapshot = try isAgent
-                                ? GeminiAppsReading.agentSnapshot(
-                                    accountID: account.id, remaining: agentRemaining, resetAt: agentReset, now: .now
-                                )
-                                : reading.snapshot(accountID: account.id, now: .now)
-                            try await model.recordGoogleUsage(snapshot)
-                            dismiss()
-                        } catch {
-                            message = error.localizedDescription
-                            isSaving = false
-                        }
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-            .disabled(isSaving)
-            .padding(16)
+
+            AccountSheetFooter(primaryTitle: "Save Reading", isSaving: isSaving, message: message, save: save)
         }
-        .frame(width: 510, height: isAgent ? 395 : 575)
+        .frame(width: 520, height: isAgent ? 395 : 600)
         .interactiveDismissDisabled(isSaving)
+    }
+
+    private func save() {
+        message = nil
+        isSaving = true
+        Task {
+            do {
+                let snapshot = try isAgent
+                    ? GeminiAppsReading.agentSnapshot(
+                        accountID: account.id, remaining: agentRemaining, resetAt: agentReset, now: .now
+                    )
+                    : reading.snapshot(accountID: account.id, now: .now)
+                try await model.recordGoogleUsage(snapshot)
+                dismiss()
+            } catch {
+                message = error.localizedDescription
+                isSaving = false
+            }
+        }
     }
 
     @ViewBuilder
     private var geminiFields: some View {
-        Section("Record Gemini usage · \(account.displayName)") {
+        Section("Record Usage · \(account.displayName)") {
             HStack {
                 GoogleUsageLink()
                 Spacer()
@@ -108,7 +100,7 @@ struct GoogleUsageView: View {
                     }
                 }
             }
-            Text("Copy both rows from Gemini in English and paste, or type the percentages used. Check the reset times in your Mac’s time zone. Blank fields are unavailable for this reading.")
+            Text("Check the Google account in your browser. Paste both rows in English or type the percentages used. Verify reset times in your Mac’s time zone. Blank fields stay unavailable.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -123,12 +115,15 @@ struct GoogleUsageView: View {
     private func usageRow(_ title: String, value: Binding<String>, reset: Binding<Date?>) -> some View {
         Section(title) {
             TextField(isAgent ? "Remaining (%)" : "Used (%)", text: value, prompt: Text("0–100"))
+                .accessibilityLabel("\(title), \(isAgent ? "percent remaining" : "percent used")")
             Toggle("Include reset time", isOn: Binding(
                 get: { reset.wrappedValue != nil },
                 set: { reset.wrappedValue = $0 ? Date() : nil }
             ))
+            .accessibilityLabel("\(title), include reset time")
             if let date = Binding(reset) {
                 DatePicker("Resets", selection: date, displayedComponents: [.date, .hourAndMinute])
+                    .accessibilityLabel("\(title), reset time")
             }
         }
     }

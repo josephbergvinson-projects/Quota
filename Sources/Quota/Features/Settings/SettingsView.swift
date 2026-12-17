@@ -20,29 +20,17 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("Connected accounts refresh on launch. Use Record Usage for Gemini Apps, Google AI credits and the Ultra coding agent allowance.")
+                Text("Connected accounts also refresh on launch. Use Record Usage for Gemini Apps, Google AI credits and the Ultra coding agent allowance.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section("Privacy & storage") {
-                LabeledContent("Usage history") {
-                    Text("Local JSON")
-                        .foregroundStyle(.secondary)
-                }
-                LabeledContent("Quota-stored API keys") {
-                    Text("macOS Keychain")
-                        .foregroundStyle(.secondary)
-                }
-                LabeledContent("ChatGPT and Claude sign-ins") {
-                    Text("Isolated provider profiles")
-                        .foregroundStyle(.secondary)
-                }
+                LabeledContent("Usage history", value: "Local JSON")
+                LabeledContent("Organization API keys", value: "macOS Keychain")
+                LabeledContent("ChatGPT and Claude sign-ins", value: "Separate local profiles")
                 LabeledContent("Antigravity sign-in", value: "Current CLI account")
-                LabeledContent("Telemetry") {
-                    Text("None")
-                        .foregroundStyle(.secondary)
-                }
+                LabeledContent("Telemetry", value: "None")
 
                 Button("Show Data Folder in Finder") {
                     showDataFolder()
@@ -50,28 +38,28 @@ struct SettingsView: View {
                 .disabled(model.dataDirectoryURL == nil)
             }
 
-            Section("Provider boundaries") {
+            Section("Account connections") {
                 Label(
-                    "API organization connections report provider usage and costs but may not expose live quota headroom or reset times.",
+                    "ChatGPT Plus and Pro use Codex for limits and token activity.",
+                    systemImage: ProviderKind.openAI.symbolName
+                )
+                Label(
+                    "Claude Pro and Max use Claude Code for limits and reset times.",
+                    systemImage: ProviderKind.anthropic.symbolName
+                )
+                Label(
+                    "Antigravity tracks Gemini and Claude/GPT limits separately. To sign in again, choose Reconnect Antigravity in its account toolbar.",
+                    systemImage: ProviderKind.google.symbolName
+                )
+                Label(
+                    "API organizations report usage and costs. Remaining capacity and reset times may be unavailable.",
                     systemImage: "building.2"
-                )
-                Label(
-                    "ChatGPT Plus and Pro use OpenAI's local Codex service and keep each account's managed sign-in isolated.",
-                    systemImage: "person.crop.circle"
-                )
-                Label(
-                    "Claude Pro and Max use Anthropic's local Claude Code client. Quota receives reported usage windows without reading Claude credentials.",
-                    systemImage: "sun.max"
-                )
-                Label(
-                    "Google Antigravity refreshes Gemini and Claude/GPT limits separately. Gemini Apps and Ultra coding agents have their own allowances.",
-                    systemImage: "sparkle"
                 )
             }
             .font(.callout)
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 430)
+        .frame(width: 560, height: 560)
         .navigationTitle("Quota Settings")
     }
 

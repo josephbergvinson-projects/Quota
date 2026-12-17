@@ -8,11 +8,24 @@ public struct AntigravityUsageProvider: UsageProvider {
     private let readUsage: @Sendable () async throws -> (email: String, data: Data)
 
     public init() {
-        readUsage = AntigravityCLI.readUsage
+        readUsage = {
+            let url = try await AntigravityCLI.executable()
+            return try await AntigravityCLI.query { arguments in
+                try await AntigravityCLI.run(url, arguments: arguments, timeout: .seconds(15))
+            }
+        }
     }
 
     init(command: @escaping @Sendable ([String]) async throws -> Data) {
         readUsage = { try await AntigravityCLI.query(command: command) }
+    }
+
+    /// Explicit user action only. The CLI opens the browser and owns the resulting session.
+    public static func signIn() async throws {
+        let url = try await AntigravityCLI.executable()
+        try await AntigravityCLI.signIn { arguments in
+            try await AntigravityCLI.run(url, arguments: arguments, timeout: .seconds(180))
+        }
     }
 
     public func fetchUsage(
@@ -22,7 +35,7 @@ public struct AntigravityUsageProvider: UsageProvider {
     ) async throws -> ProviderFetchResult {
         guard account.kind == .antigravity else { throw ProviderError.unsupportedAccount }
         try Task.checkCancellation()
-        let (email, data) = try await readUsage()
+        let (email, data) = try await AntigravityCLI.retryRead(readUsage)
         try Task.checkCancellation()
         let windows = try Self.quotaWindows(from: data)
         let nextReset = windows.compactMap(\.resetsAt).filter { $0 > now }.min()
@@ -135,7 +148,7 @@ public struct AntigravityUsageProvider: UsageProvider {
 enum AntigravityCLI {
     enum Failure: LocalizedError {
         case missing, incompatible, commandFailed, timedOut, outputTooLarge, noQuotas
-        case missingIdentity, accountChanged
+        case missingIdentity, accountChanged, signedOut, signInFailed, signInTimedOut
 
         var errorDescription: String? {
             switch self {
@@ -144,22 +157,48 @@ enum AntigravityCLI {
             case .incompatible:
                 "Update Antigravity CLI to version 1.5.30 or later to verify your sign-in and read quotas."
             case .commandFailed:
-                "Antigravity could not read quotas. Check your personal Google sign-in by running agy usage in Terminal."
+                "Antigravity couldn’t read your limits. Try Refresh again or check agy usage in Terminal."
             case .timedOut:
-                "Antigravity CLI took too long to respond. Check your connection and try again."
+                "Antigravity CLI took too long to respond. Try again in a moment."
             case .outputTooLarge:
                 "Antigravity CLI returned more data than expected."
             case .noQuotas:
                 "Antigravity reported no supported account quotas. Check your personal Google sign-in in agy."
+            case .signedOut:
+                "Antigravity is signed out. Sign in with your personal Google account."
+            case .signInFailed:
+                "Antigravity couldn’t complete sign-in. Try again or run agy login in Terminal."
+            case .signInTimedOut:
+                "Antigravity sign-in timed out. Try Reconnect Antigravity again."
             case .missingIdentity:
-                "Sign in with your personal Google account in Antigravity CLI, then refresh."
+                "Antigravity couldn’t verify a personal Google account. Check your sign-in in the CLI."
             case .accountChanged:
                 "The signed-in Antigravity account changed during refresh. Check the account and try again."
             }
         }
     }
 
-    static func readUsage() async throws -> (email: String, data: Data) {
+    // Retry the entire read so both identity checks surround the same quota response.
+    static func retryRead<T>(_ read: () async throws -> T) async throws -> T {
+        do {
+            return try await read()
+        } catch Failure.timedOut {
+            try Task.checkCancellation()
+            return try await read()
+        }
+    }
+
+    static func signIn(command: @Sendable ([String]) async throws -> Data) async throws {
+        do {
+            _ = try await command(["login"])
+        } catch Failure.timedOut {
+            throw Failure.signInTimedOut
+        } catch is Failure {
+            throw Failure.signInFailed
+        }
+    }
+
+    static func executable() async throws -> URL {
         let manager = FileManager.default
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         let directories = [
@@ -176,14 +215,12 @@ enum AntigravityCLI {
                 isGoogleCLI(url)
             else { continue }
             // Only use the standalone quota command. Prompt mode can send slash commands to a model.
-            let version = try await run(url, arguments: ["--version"], timeout: .seconds(3))
+            let version = try await run(url, arguments: ["--version"], timeout: .seconds(10))
             guard supportsUsage(String(decoding: version, as: UTF8.self)) else {
                 foundOlderVersion = true
                 continue
             }
-            return try await query { arguments in
-                try await run(url, arguments: arguments, timeout: .seconds(15))
-            }
+            return url
         }
         throw foundOlderVersion ? Failure.incompatible : Failure.missing
     }
@@ -235,6 +272,9 @@ enum AntigravityCLI {
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
         let allowed = ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR"]
         process.environment = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
+        // Keep update work out of background polling. Normal interactive CLI use is unaffected.
+        process.environment?["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        process.environment?["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         let output = Pipe()
@@ -254,15 +294,24 @@ enum AntigravityCLI {
         while true {
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { throw Failure.timedOut }
+            // A helper may outlive the CLI with its copy of the write end still open.
+            // Observe exit *before* draining so the final write can never be missed.
+            let exited = !process.isRunning
             let count = Darwin.read(descriptor, &buffer, buffer.count)
             if count > 0 {
                 guard data.count + count <= 256 * 1_024 else { throw Failure.outputTooLarge }
                 data.append(contentsOf: buffer.prefix(count))
-            } else if count == 0 && !process.isRunning {
+            } else if count < 0 && errno == EINTR {
+                continue
+            } else if count < 0 && errno != EAGAIN {
+                throw Failure.commandFailed
+            } else if exited {
+                guard process.terminationReason == .exit else { throw Failure.commandFailed }
+                if process.terminationStatus == 1, arguments == ["login", "--status"] {
+                    throw Failure.signedOut
+                }
                 guard process.terminationStatus == 0 else { throw Failure.commandFailed }
                 return data
-            } else if count < 0 && errno != EAGAIN && errno != EINTR {
-                throw Failure.commandFailed
             } else {
                 try await Task.sleep(for: .milliseconds(20))
             }

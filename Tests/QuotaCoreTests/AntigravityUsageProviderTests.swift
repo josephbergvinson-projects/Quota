@@ -100,7 +100,11 @@ final class AntigravityUsageProviderTests: XCTestCase {
 
     func testRejectsAccountChangesAndNonPersonalSignIn() async throws {
         let data = report(#"{"id":"gemini-weekly","window":"weekly","remaining_fraction":1}"#)
-        let switched = AntigravityFixture(data: data)
+        let switched = AntigravityFixture([
+            .success(Data("Signed in as first@example.com (Google OAuth).".utf8)),
+            .success(data),
+            .success(Data("Signed in as second@example.com (Google OAuth).".utf8))
+        ])
         let provider = AntigravityUsageProvider { try await switched.run($0) }
         let account = try makeAccount(kind: .antigravity)
         do {
@@ -109,6 +113,8 @@ final class AntigravityUsageProviderTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? AntigravityCLI.Failure, .accountChanged)
         }
+        let calls = await switched.calls
+        XCTAssertEqual(calls, [["login", "--status"], ["usage", "--json"], ["login", "--status"]])
         let business = AntigravityUsageProvider { arguments in
             XCTAssertEqual(arguments, ["login", "--status"])
             return Data("Signed in as test@example.com (Google Cloud).".utf8)
@@ -119,6 +125,90 @@ final class AntigravityUsageProviderTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? AntigravityCLI.Failure, .missingIdentity)
         }
+    }
+
+    func testRefreshRetriesTheEntireIdentityCheckedReadOnTimeout() async throws {
+        let account = try makeAccount(kind: .antigravity)
+        let identity = Data("Signed in as test@example.com (Google OAuth).".utf8)
+        let usage = report(#"{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75}"#)
+        let commands = [["login", "--status"], ["usage", "--json"], ["login", "--status"]]
+        let replies: [Result<Data, AntigravityCLI.Failure>] = [.success(identity), .success(usage), .success(identity)]
+        for index in commands.indices {
+            // Usage returned before a failed final identity check must be discarded.
+            let partial: [Result<Data, AntigravityCLI.Failure>] = [.success(identity), .success(Data())]
+            let fixture = AntigravityFixture(Array(partial.prefix(index)) + [.failure(.timedOut)] + replies)
+            let provider = AntigravityUsageProvider { try await fixture.run($0) }
+            let result = try await provider.fetchUsage(for: account, credential: nil, now: Date())
+            XCTAssertEqual(result.snapshot.quotaWindows.value?.first?.usedPercent, 25)
+            let calls = await fixture.calls
+            XCTAssertEqual(calls, Array(commands.prefix(index + 1)) + commands)
+        }
+    }
+
+    func testRefreshRetriesOnlyOneTimeoutAndNeverStartsSignIn() async throws {
+        let account = try makeAccount(kind: .antigravity)
+        for failure in [AntigravityCLI.Failure.timedOut, .signedOut, .commandFailed] {
+            let attempts = failure == .timedOut ? 2 : 1
+            let fixture = AntigravityFixture(Array(repeating: .failure(failure), count: attempts))
+            let provider = AntigravityUsageProvider { try await fixture.run($0) }
+            do {
+                _ = try await provider.fetchUsage(for: account, credential: nil, now: Date())
+                XCTFail("A failed identity check must stop refresh.")
+            } catch {
+                XCTAssertEqual(error as? AntigravityCLI.Failure, failure)
+            }
+            let calls = await fixture.calls
+            XCTAssertEqual(calls, Array(repeating: ["login", "--status"], count: attempts))
+        }
+    }
+
+    func testExplicitSignInRunsOnceAndReportsSignInErrors() async throws {
+        typealias Failure = AntigravityCLI.Failure
+        let cases: [(Result<Data, Failure>, Failure?)] = [
+            (.success(Data()), nil),
+            (.failure(.timedOut), .signInTimedOut),
+            (.failure(.commandFailed), .signInFailed)
+        ]
+        for (reply, expected) in cases {
+            let fixture = AntigravityFixture([reply])
+            do {
+                try await AntigravityCLI.signIn { try await fixture.run($0) }
+                XCTAssertNil(expected)
+            } catch let failure as Failure {
+                XCTAssertEqual(failure, expected)
+            }
+            let calls = await fixture.calls
+            XCTAssertEqual(calls, [["login"]])
+        }
+    }
+
+    func testOnlyStatusExitOneMeansSignedOut() async {
+        let failure = URL(fileURLWithPath: "/usr/bin/false")
+        for command in [["login", "--status"], ["usage", "--json"], ["--version"]] {
+            do {
+                _ = try await AntigravityCLI.run(failure, arguments: command, timeout: .seconds(5))
+                XCTFail("Expected the command to fail.")
+            } catch {
+                let expected: AntigravityCLI.Failure = command == ["login", "--status"] ? .signedOut : .commandFailed
+                XCTAssertEqual(error as? AntigravityCLI.Failure, expected)
+            }
+        }
+    }
+
+    func testProcessDisablesBackgroundCLIUpdates() async throws {
+        let output = try await AntigravityCLI.run(
+            URL(fileURLWithPath: "/usr/bin/printenv"),
+            arguments: ["AGY_CLI_DISABLE_AUTO_UPDATE"], timeout: .seconds(5)
+        )
+        XCTAssertEqual(String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines), "true")
+    }
+
+    func testProcessReturnsAfterParentExitWhenHelperInheritsOutputPipe() async throws {
+        let output = try await AntigravityCLI.run(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "/bin/sleep 5 & printf done"], timeout: .seconds(2)
+        )
+        XCTAssertEqual(output, Data("done".utf8))
     }
 
     func testProcessBoundsOutputAndDrainsBeforeReturning() async throws {
@@ -163,21 +253,15 @@ final class AntigravityUsageProviderTests: XCTestCase {
 }
 
 private actor AntigravityFixture {
-    let data: Data
-    var hasReported = false
+    private let replies: [Result<Data, AntigravityCLI.Failure>]
+    private(set) var calls: [[String]] = []
 
-    init(data: Data) { self.data = data }
+    init(_ replies: [Result<Data, AntigravityCLI.Failure>]) { self.replies = replies }
 
     func run(_ arguments: [String]) throws -> Data {
-        switch arguments {
-        case ["login", "--status"]:
-            let name = hasReported ? "second" : "first"
-            return Data("Signed in as \(name)@example.com (Google OAuth).".utf8)
-        case ["usage", "--json"]:
-            hasReported = true
-            return data
-        default:
-            throw ProviderError.unsupportedAccount
-        }
+        let index = calls.count
+        calls.append(arguments)
+        guard replies.indices.contains(index) else { throw ProviderError.unsupportedAccount }
+        return try replies[index].get()
     }
 }

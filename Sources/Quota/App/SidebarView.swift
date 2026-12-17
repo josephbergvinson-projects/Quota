@@ -69,6 +69,7 @@ private struct AccountSidebarRow: View {
             }
             Spacer(minLength: 4)
             statusIndicator
+                .frame(width: 14, height: 14)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -103,7 +104,6 @@ private struct AccountSidebarRow: View {
                 Image(systemName: status.indicatorSymbolName)
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(status.color)
-                    .frame(width: 12, height: 12)
                     .help(status.label)
                     .accessibilityLabel(status.label)
             }

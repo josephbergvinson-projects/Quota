@@ -59,21 +59,14 @@ struct AccountDetailView: View {
         .navigationTitle(account.displayName)
         .toolbar {
             ToolbarItemGroup {
-                if account.kind.isChatGPTSubscription {
-                    chatGPTToolbarContent
-                } else if account.kind.isClaudeSubscription {
-                    claudeToolbarContent
+                if account.kind.reportsIdentity {
+                    subscriptionToolbarContent
                 } else if !account.kind.canRefresh {
                     Button { isRecordingUsage = true } label: {
                         Label("Record Usage…", systemImage: "pencil")
                     }
                 } else {
-                    Button {
-                        Task { await model.refresh(accountID: account.id) }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(model.refreshStates[account.id] == .refreshing)
+                    refreshButton
                 }
 
                 Menu {
@@ -84,6 +77,7 @@ struct AccountDetailView: View {
                     Button("Remove Account…", role: .destructive) {
                         isConfirmingRemoval = true
                     }
+                    .disabled(account.kind == .antigravity && isSigningIn)
                 } label: {
                     Label("Account Actions", systemImage: "ellipsis.circle")
                 }
@@ -112,15 +106,15 @@ struct AccountDetailView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(account.displayName)
                     .font(.largeTitle.weight(.semibold))
-                HStack(spacing: 6) {
-                    Text(account.kind.displayName)
-                    Text("·")
-                    Text(connectionSourceLabel)
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                if let providerIdentityDescription {
-                    Label(providerIdentityDescription, systemImage: "person.crop.circle.badge.checkmark")
+                Text(connectionSourceLabel)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                if let email = model.providerIdentityDescription(for: account.id) {
+                    let historical = account.kind == .antigravity
+                        ? !model.isVerifiedAntigravityAccount(account.id)
+                        : didRefreshFail || isSigningIn
+                    Label(historical ? "Last verified · \(email)" : email,
+                          systemImage: historical ? "clock" : "person.crop.circle.badge.checkmark")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -149,14 +143,14 @@ struct AccountDetailView: View {
                     model.editingAccount = account
                 }
             }
-            LabeledContent("Plan", value: plan)
+            billingRow("Plan") { Text(plan) }
             if let enteredPlan = billing?.planName, enteredPlan != plan {
-                LabeledContent("Plan on invoice", value: enteredPlan)
+                billingRow("Plan on invoice") { Text(enteredPlan) }
             }
             if let reportedPlan, reportedPlan != plan {
-                LabeledContent("Provider-reported tier", value: reportedPlan)
+                billingRow("Provider-reported tier") { Text(reportedPlan) }
             }
-            LabeledContent(renewalPassed ? "Last entered renewal" : "Billing renewal") {
+            billingRow(renewalPassed ? "Last entered renewal" : "Billing renewal") {
                 if let renewal = billing?.renewalDate {
                     Text(renewal, format: Date.FormatStyle(
                         date: .abbreviated,
@@ -168,7 +162,7 @@ struct AccountDetailView: View {
                     Text("Not entered").foregroundStyle(.secondary)
                 }
             }
-            LabeledContent("Cost per billing cycle") {
+            billingRow("Cost per billing cycle") {
                 if let cents = billing?.costCADCents {
                     let amount = Decimal(cents) / 100
                     Text("\(amount.formatted(.currency(code: "CAD").locale(Locale(identifier: "en_CA")))) CAD")
@@ -176,7 +170,7 @@ struct AccountDetailView: View {
                     Text("Not entered").foregroundStyle(.secondary)
                 }
             }
-            Text("Billing details are entered manually and are separate from usage resets.")
+            Text("Billing dates are entered manually. Usage limits reset separately.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -189,27 +183,45 @@ struct AccountDetailView: View {
         }
     }
 
+    private func billingRow(_ title: String, @ViewBuilder value: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            value().monospacedDigit().multilineTextAlignment(.trailing)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func notice(_ message: String, icon: String, color: Color, lastReading: Date? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon).foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message)
+                if let lastReading {
+                    Text("Last successful refresh · \(lastReading.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .font(.callout)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+        .accessibilityElement(children: .combine)
+    }
+
     @ViewBuilder
     private var refreshFeedback: some View {
-        if let warning = model.refreshWarnings[account.id] {
-            Label(warning, systemImage: "exclamationmark.triangle")
-                .font(.callout)
-                .foregroundStyle(.orange)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+        if let warning = model.refreshWarnings[account.id], !isSigningIn {
+            notice(warning, icon: "exclamationmark.triangle", color: .orange)
         }
 
-        if let warning = model.identityWarnings[account.id] {
-            Label(warning, systemImage: "person.2.badge.exclamationmark")
-                .font(.callout)
-                .foregroundStyle(.orange)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+        if let warning = model.identityWarnings[account.id], !isSigningIn {
+            notice(warning, icon: "person.2.badge.exclamationmark", color: .orange)
         }
 
-        if account.kind.isManagedSubscription {
+        if account.kind.reportsIdentity {
             switch model.connectionStates[account.id] ?? .idle {
             case .starting:
                 Label("Starting secure \(managedProviderName) sign-in…", systemImage: "person.badge.key")
@@ -235,28 +247,15 @@ struct AccountDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
             case let .failed(message):
-                Label(message, systemImage: "person.crop.circle.badge.exclamationmark")
-                    .font(.callout)
-                    .foregroundStyle(.red)
+                notice(message, icon: "person.crop.circle.badge.exclamationmark", color: .red)
             case .idle, .connected:
                 EmptyView()
             }
         }
 
-        if case let .failed(message) = model.refreshStates[account.id] {
-            Label(refreshFailureDescription(message), systemImage: "xmark.circle")
-                .font(.callout)
-                .foregroundStyle(.red)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+        if case let .failed(message) = model.refreshStates[account.id], !isSigningIn {
+            notice(message, icon: "exclamationmark.triangle", color: .orange, lastReading: snapshot?.capturedAt)
         }
-    }
-
-    private func refreshFailureDescription(_ message: String) -> String {
-        guard let capturedAt = snapshot?.capturedAt else { return message }
-        let timestamp = capturedAt.formatted(date: .abbreviated, time: .shortened)
-        return "\(message) The figures below are from the last successful refresh at \(timestamp)."
     }
 
     private var capacitySection: some View {
@@ -323,7 +322,7 @@ struct AccountDetailView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                CapacityBar(capacity: capacity)
+                CapacityBar(capacity: capacity, refreshFailed: didRefreshFail)
 
                 if let allowance = snapshot?.allowance.value, snapshot?.source != .claudeCodeOAuth {
                     HStack {
@@ -524,7 +523,7 @@ struct AccountDetailView: View {
                     ? "excludes Priority Tier"
                     : nil
             )
-        } else {
+        } else if !account.kind.isClaudeSubscription {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Usage over time")
@@ -617,13 +616,13 @@ struct AccountDetailView: View {
     private var connectionSourceLabel: String {
         switch account.kind {
         case .chatGPTPlus, .chatGPTPro, .chatGPTSubscription:
-            "ChatGPT via local Codex service"
+            "\(account.kind.displayName) · Codex"
         case .claudePro, .claudeMax, .claudeSubscription:
-            "Claude via local Claude Code"
+            "\(account.kind.displayName) · Claude Code"
         case .antigravity:
-            "Antigravity CLI · Gemini capacity"
+            "Google · Antigravity CLI"
         case .geminiApps, .googleAIUltraAgents:
-            "Manually recorded limits"
+            "\(account.kind.displayName) · Manual readings"
         case .openAIAPI:
             "Official OpenAI Admin API"
         case .anthropicAPI:
@@ -644,84 +643,73 @@ struct AccountDetailView: View {
         }
     }
 
-    private var providerIdentityDescription: String? {
-        model.providerIdentityDescription(for: account.id)
+    private var isSigningIn: Bool {
+        model.connectionStates[account.id]?.isInProgress == true
     }
 
-    @ViewBuilder
-    private var chatGPTToolbarContent: some View {
-        let state = model.connectionStates[account.id] ?? .idle
-        if state.isInProgress {
-            Button {
-                Task { await model.cancelChatGPTLogin(accountID: account.id) }
-            } label: {
-                Label("Cancel Sign-in", systemImage: "xmark.circle")
-            }
-        } else {
-            Button {
-                Task { await model.connectChatGPT(accountID: account.id) }
-            } label: {
-                Label(
-                    model.latestSnapshots[account.id] == nil ? "Connect ChatGPT" : "Reconnect ChatGPT",
-                    systemImage: "person.badge.key"
-                )
-            }
-            .disabled(model.refreshStates[account.id] == .refreshing)
-
-            if model.latestSnapshots[account.id] != nil {
-                Button {
-                    Task { await model.refresh(accountID: account.id) }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(model.refreshStates[account.id] == .refreshing)
-            }
+    private var refreshButton: some View {
+        Button {
+            Task { await model.refresh(accountID: account.id) }
+        } label: {
+            Label("Refresh", systemImage: "arrow.clockwise")
         }
+        .help("Refresh")
+        .disabled(model.refreshStates[account.id] == .refreshing ||
+                  (account.kind == .antigravity && model.isSigningInToAntigravity))
     }
 
     @ViewBuilder
-    private var claudeToolbarContent: some View {
-        let state = model.connectionStates[account.id] ?? .idle
-        if state.isInProgress {
+    private var subscriptionToolbarContent: some View {
+        if isSigningIn {
             Button {
-                Task { await model.cancelClaudeLogin(accountID: account.id) }
+                Task {
+                    switch account.kind.provider {
+                    case .openAI: await model.cancelChatGPTLogin(accountID: account.id)
+                    case .anthropic: await model.cancelClaudeLogin(accountID: account.id)
+                    case .google: model.cancelAntigravityLogin(accountID: account.id)
+                    }
+                }
             } label: {
                 Label("Cancel Sign-in", systemImage: "xmark.circle")
             }
+            .help("Cancel Sign-in")
         } else {
-            let isConnected = state == .connected
+            let connected = snapshot != nil || model.connectionStates[account.id] == .connected
+                || account.kind == .antigravity
+            let title = connected ? "Reconnect \(managedProviderName)" : "Connect \(managedProviderName)"
             Button {
-                Task { await model.connectClaude(accountID: account.id) }
-            } label: {
-                Label(
-                    isConnected || model.latestSnapshots[account.id] != nil
-                        ? "Reconnect Claude"
-                        : "Connect Claude",
-                    systemImage: "person.badge.key"
-                )
-            }
-            .disabled(model.refreshStates[account.id] == .refreshing)
-
-            if isConnected || model.latestSnapshots[account.id] != nil {
-                Button {
-                    Task { await model.refresh(accountID: account.id) }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                Task {
+                    switch account.kind.provider {
+                    case .openAI: await model.connectChatGPT(accountID: account.id)
+                    case .anthropic: await model.connectClaude(accountID: account.id)
+                    case .google: await model.reconnectAntigravity(accountID: account.id)
+                    }
                 }
-                .disabled(model.refreshStates[account.id] == .refreshing)
+            } label: {
+                Label(title, systemImage: "person.badge.key")
             }
+            .help(title)
+            .disabled(model.refreshStates[account.id] == .refreshing ||
+                      (account.kind == .antigravity && !model.canReconnectAntigravity))
+
+            if connected { refreshButton }
         }
     }
 
     private var managedProviderName: String {
-        account.kind.isClaudeSubscription ? "Claude" : "ChatGPT"
+        switch account.kind.provider {
+        case .openAI: "ChatGPT"
+        case .anthropic: "Claude"
+        case .google: "Antigravity"
+        }
     }
 
     private var managedBrowserMessage: String {
-        if account.kind.isClaudeSubscription {
-            return "Finish signing in in your browser. Choose the Claude account you intend to track; Quota is waiting for Claude Code to complete the connection."
+        switch account.kind.provider {
+        case .openAI: "Finish signing in to ChatGPT in your browser."
+        case .anthropic: "Finish signing in to Claude in your browser. Choose the account you want to track."
+        case .google: "Sign in with the original Google account in your browser. Antigravity CLI shares this sign-in."
         }
-        return "Finish signing in in your browser. Quota is waiting for OpenAI to complete the connection."
     }
 
     private var didRefreshFail: Bool {
